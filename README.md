@@ -6,11 +6,14 @@
 
 **核心原则：浏览器原生书签是唯一事实数据源，Linknest 只提供更好的可视化管理体验。**
 
-当前进度：**阶段四（显示模式与右键菜单体系）已完成**，设计见
+当前进度：**阶段五（搜索、撤销重做、设置与快捷来源）已完成**，设计见
+[docs/phase5-design.md](docs/phase5-design.md)；阶段四设计见
 [docs/phase4-design.md](docs/phase4-design.md)；阶段三设计见
 [docs/phase3-design.md](docs/phase3-design.md)；阶段二设计见
 [docs/phase2-design.md](docs/phase2-design.md)；阶段一技术验证报告见
 [docs/phase1-verification.md](docs/phase1-verification.md)。
+后续商业能力目标（favicon 隐私修复 / 快速保存 / 重复检测 / 死链检测 /
+统计仪表盘 / 大数据量虚拟化）见 [docs/roadmap.md](docs/roadmap.md)。
 
 ## 功能（阶段四）
 
@@ -48,6 +51,45 @@
   落点三态（上 1/3 before / 下 1/3 after / 中间 in，仅文件夹），
   拖拽中目标行高亮 + 落点指示线、边缘 30px 自动滚动；与画布拖拽同一
   服务层 / 提示语 / 回滚策略（复用 `moveBookmarks` 与祖先过滤）
+
+## 功能（阶段五）
+
+**搜索与过滤（能力 N）**
+
+- 工具栏搜索框实时搜索（标题 / URL / **标签**，多关键词 AND、大小写不敏感），
+  命中片段高亮 + 面包屑路径 + 标签 chips，结果上限 200（超出提示细化关键词）
+- `#` 前缀标签联想（popover 按频次排序，方向键/Enter 选择，多标签叠加
+  过滤）；结果模式侧栏切换，点击结果定位画布并保持搜索状态
+- **浏览器级快捷键 `Ctrl/Cmd+Shift+K`**：任意页面**就地弹出搜索 popup**
+  （大搜索框置顶自动聚焦，不跳转编辑器、不注入页面，`chrome://` 等特殊
+  页面同样可用，零新权限；键位经冲突调研确定）；点击工具栏图标同弹搜索框；
+  命中书签 Enter/单击新标签页打开，命中文件夹定位编辑器节点；页内 `/`
+  与 `Ctrl/Cmd+F` 聚焦工具栏搜索框；Esc 清词 → 退出
+
+**撤销 / 重做（能力 O）**
+
+- 命令栈（深度 50）+ 四类命令真实回滚浏览器：create / remove（递归重建 +
+  标签元数据按新 ID 映射）/ move / update（标题与 URL）
+- `Ctrl/Cmd+Z`、`Ctrl/Cmd+Shift+Z`、`Ctrl+Y` + 工具栏按钮；撤销失败
+  （项目已变更）保留栈顶并提示；完成提示「已删除 N 项 · 撤销」风格
+
+**设置面板（能力 P）**
+
+- 齿轮入口 + 右侧 drawer：主题三态（含跟随系统）、语言、显示模式、
+  显示网站图标、默认展开深度、删除确认；即改即存、跨标签页同步、
+  恢复默认
+
+**新建书签快捷来源（能力 Q）**
+
+- 新建书签对话框三数据源：手动输入 / 打开的标签页 / 浏览记录（搜索 +
+  相对时间）；候选点击填充表单
+- 权限最小化：`tabs`/`history` 以 `optional_permissions` 按需申请，
+  拒绝降级引导态；内部页（chrome:// 等）自动过滤
+
+**标签（能力 K 补充）**
+
+- 属性面板标签 chips 编辑（回车添加、× 移除、自动补全），存储
+  `linknest:meta:v1`（版本化、跨页同步）；外部删除 → 标签自动清理
 
 ## 功能（阶段三）
 
@@ -224,20 +266,25 @@ linknest/
 ├── scripts/
 │   └── generate-icons.mjs   # 纯 Node PNG 编码器 + 图标绘制
 ├── src/
-│   ├── background/          # MV3 Service Worker（打开编辑器页 + 书签事件广播）
+│   ├── background/          # MV3 Service Worker（打开编辑器页 + 快捷键唤起搜索 + favicon 拉取）
 │   ├── adapters/
 │   │   ├── mind-elixir-adapter.ts   # 书签树 ↔ ME 数据（虚拟根节点 "/"、拖拽映射、落点判定）
-│   │   └── node-templates.ts        # 自定义节点 HTML 模板（root/folder/bookmark 三种）
-│   ├── components/          # toolbar / sidebar / inspector / editor / dialogs
+│   │   └── node-templates.ts        # 自定义节点 HTML 模板（root/folder/bookmark + 显示模式）
+│   ├── components/          # toolbar / sidebar（含搜索结果）/ inspector / editor / dialogs / settings
 │   ├── features/
 │   │   ├── bookmarks/       # bookmark-service（读写服务 + 增量树应用 + 删除选中转移）/ bookmark-events（delta 解析合并）/ clipboard（剪贴板 URL）
 │   │   ├── favicons/        # favicon-service（三级缓存 + SW 字节拉取 + 错误链）
-│   │   ├── storage/         # document-store（通用版本化存储）/ app-stores（view-state + settings）
+│   │   ├── storage/         # document-store（通用版本化存储）/ app-stores（view-state + settings）/ metadata-store（标签）
+│   │   ├── search/          # search（搜索纯函数 + # 标签解析）
+│   │   ├── undo/            # command-stack / command-factory（四类撤销命令）
+│   │   ├── menus/           # context-menu 决策表 / open-bookmark（打开/复制动作）
+│   │   ├── sidebar/         # sidebar-selection（多选状态机）/ sidebar-dnd（落点三态）
 │   │   └── editor/          # editor-controller（画布生命周期 + 增量应用 + 内联新建键位）/ theme
 │   ├── hooks/
 │   ├── i18n/messages.ts     # 文案集中管理（zh-CN / en）
 │   ├── pages/editor/        # 编辑器页面入口
-│   ├── platform/            # 浏览器兼容层 + mock 书签 API
+│   ├── pages/search-popup/  # 搜索 popup（快捷键弹出的大搜索框）
+│   ├── platform/            # 浏览器兼容层 + mock 书签 API + quick-sources（标签页/历史/权限）
 │   ├── stores/              # zustand（仅 UI 状态）
 │   ├── styles/
 │   └── types/

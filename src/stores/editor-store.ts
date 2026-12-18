@@ -75,6 +75,12 @@ interface EditorState {
   lastOperation: LastOperationInfo | null
   /** 临时提示（自动清除）。 */
   notice: NoticeInfo | null
+  /**
+   * 搜索状态（能力 N）：searchQuery 驱动结果列表；searchMode 为 true 时
+   * 侧栏切换为结果模式（快捷键唤起 / 输入聚焦进入，Esc 或清空退出）。
+   */
+  searchQuery: string
+  searchMode: boolean
 
   setEnvironment: (env: RuntimeEnvironment) => void
   setLocale: (locale: Locale) => void
@@ -86,6 +92,8 @@ interface EditorState {
   setZoom: (zoom: number) => void
   setLastOperation: (info: LastOperationInfo) => void
   setNotice: (notice: NoticeInfo | MessageKey | null) => void
+  setSearchQuery: (query: string) => void
+  setSearchMode: (active: boolean) => void
 }
 
 function buildOutline(nodes: BookmarkNode[]): OutlineItem[] {
@@ -112,6 +120,8 @@ export const useEditorStore = create<EditorState>()((set) => ({
   zoom: 1,
   lastOperation: null,
   notice: null,
+  searchQuery: '',
+  searchMode: false,
 
   setEnvironment: (environment) => set({ environment }),
   setLocale: (locale) => set({ locale }),
@@ -128,6 +138,8 @@ export const useEditorStore = create<EditorState>()((set) => ({
   setZoom: (zoom) => set({ zoom }),
   setLastOperation: (info) => set({ lastOperation: info }),
   setNotice: (notice) => set({ notice: typeof notice === 'string' ? { key: notice } : notice }),
+  setSearchQuery: (searchQuery) => set({ searchQuery }),
+  setSearchMode: (searchMode) => set({ searchMode }),
 }))
 
 function countStats(roots: BookmarkNode[]): { roots: number; folders: number; bookmarks: number } {

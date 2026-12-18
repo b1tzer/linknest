@@ -4,6 +4,7 @@ import { useEditorStore } from '../../stores/editor-store'
 import type { MessageKey } from '../../i18n/messages'
 import { validateBookmarkUrl } from '../../features/bookmarks/bookmark-service'
 import type { DisplayMode } from '../../adapters/node-templates'
+import { normalizeTags, MAX_TAG_LENGTH, MAX_TAGS_PER_NODE } from '../../types/bookmarks'
 
 /**
  * 属性面板：标题 / URL 就地编辑（写回浏览器书签）+ 全局显示模式切换
@@ -22,6 +23,12 @@ export interface InspectorProps {
   displayMode: DisplayMode
   /** 切换全局显示模式（settings 持久化 + 画布重建，EditorPage 编排）。 */
   onSetDisplayMode: (mode: DisplayMode) => void
+  /** 选中节点标签（能力 K / N：metadata 标签，EditorPage 读取）。 */
+  tags: string[]
+  /** 全部已有标签（自动补全候选）。 */
+  allTags: string[]
+  /** 标签提交（归一化由编排层执行；空数组 = 清除）。 */
+  onUpdateTags: (id: string, tags: string[]) => void
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -145,6 +152,89 @@ function validateUrl(value: string): MessageKey | null {
   return null
 }
 
+/** 标签编辑：chips 展示 + 输入添加（datalist 自动补全已有标签）。 */
+function TagsField({
+  tags,
+  allTags,
+  onChange,
+}: {
+  tags: string[]
+  allTags: string[]
+  onChange: (tags: string[]) => void
+}) {
+  const t = useI18n()
+  const [draft, setDraft] = useState('')
+
+  const commitDraft = () => {
+    const next = normalizeTags([...tags, draft])
+    setDraft('')
+    if (next.length !== tags.length || next.some((tag, i) => tag !== tags[i])) {
+      onChange(next)
+    }
+  }
+
+  const removeTag = (tag: string) => {
+    onChange(tags.filter((item) => item !== tag))
+  }
+
+  const suggestions = allTags.filter(
+    (tag) => !tags.includes(tag) && tag.toLowerCase().startsWith(draft.trim().toLowerCase()),
+  )
+
+  return (
+    <div>
+      <div className="flex flex-wrap gap-1">
+        {tags.map((tag) => (
+          <span
+            key={tag}
+            className="inline-flex items-center gap-1 rounded-full bg-slate-200/80 px-2 py-0.5 text-[11px] text-slate-600 dark:bg-slate-700/80 dark:text-slate-300"
+          >
+            #{tag}
+            <button
+              type="button"
+              aria-label={`${t('menu.delete')} ${tag}`}
+              onClick={() => removeTag(tag)}
+              className="text-slate-400 hover:text-red-500"
+            >
+              ×
+            </button>
+          </span>
+        ))}
+        {tags.length === 0 && (
+          <span className="text-[11px] text-slate-400 dark:text-slate-500">
+            {t('inspector.tags.empty')}
+          </span>
+        )}
+      </div>
+      <input
+        value={draft}
+        list="ln-tag-suggestions"
+        maxLength={MAX_TAG_LENGTH}
+        placeholder={tags.length >= MAX_TAGS_PER_NODE ? undefined : t('inspector.tags.placeholder')}
+        disabled={tags.length >= MAX_TAGS_PER_NODE}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commitDraft}
+        onKeyDown={(e) => {
+          e.stopPropagation()
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            commitDraft()
+          } else if (e.key === 'Escape') {
+            e.preventDefault()
+            setDraft('')
+          }
+        }}
+        className="mt-1 w-full rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-xs outline-none focus:border-indigo-400 dark:border-slate-700 dark:bg-slate-900 dark:focus:border-indigo-600"
+      />
+      <datalist id="ln-tag-suggestions">
+        {suggestions.map((tag) => (
+          <option key={tag} value={tag} />
+        ))}
+      </datalist>
+    </div>
+  )
+}
+
 /** 全局显示模式：精简（不显示 URL）/ 详细（显示 URL）。 */
 function DisplayModeField({
   mode,
@@ -180,6 +270,9 @@ export function Inspector({
   onUpdateUrl,
   displayMode,
   onSetDisplayMode,
+  tags,
+  allTags,
+  onUpdateTags,
 }: InspectorProps) {
   const t = useI18n()
   const selected = useEditorStore((s) => s.selectedNode)
@@ -275,6 +368,13 @@ export function Inspector({
             <Field label={t('inspector.field.children')}>{selected.childCount}</Field>
             <Field label={t('inspector.field.bookmarks')}>{selected.bookmarkCount}</Field>
           </>
+        )}
+
+        {/* 标签（能力 K / N：书签与文件夹均可打标签；虚拟根不可）。 */}
+        {!isRoot && (
+          <Field label={t('inspector.field.tags')}>
+            <TagsField tags={tags} allTags={allTags} onChange={(next) => onUpdateTags(selected.id, next)} />
+          </Field>
         )}
 
         {!isRoot && (

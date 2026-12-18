@@ -109,6 +109,30 @@ try {
   })
   check('扩展页面打开（真实扩展环境）', true, extensionId)
 
+  // ---- 0. 快捷键命令注册（防回归：manifest 重复键/键位冲突均在此暴露） ------
+  // 验证 _execute_action 以 Ctrl/Cmd+Shift+K 注册（`chrome://extensions/
+  // shortcuts` 可见）；命令未注册 = 快捷键无响应（曾因 commands 重复键
+  // 被后键覆盖导致失效）。
+  const commandsRegistered = await page.evaluate(async () => {
+    try {
+      const commands = await chrome.commands.getAll()
+      const exec = commands.find((c) => c.name === '_execute_action')
+      const assigned = exec?.shortcut ?? ''
+      return { registered: !!exec, shortcut: assigned }
+    } catch (error) {
+      return { registered: false, shortcut: '', error: String(error) }
+    }
+  })
+  // macOS 下 shortcut 显示为符号（如 ⇧⌘K），Windows 为 Ctrl+Shift+K；
+  // 断言「已注册 + 含 K + 含 Shift（或其符号 ⇧）」即视为键位生效。
+  check(
+    '快捷键命令注册（_execute_action）',
+    commandsRegistered.registered &&
+      /K/i.test(commandsRegistered.shortcut) &&
+      /Shift|⇧/i.test(commandsRegistered.shortcut),
+    commandsRegistered.shortcut || JSON.stringify(commandsRegistered),
+  )
+
   // ---- 1. 播种测试书签（真实 chrome.bookmarks.create，临时 profile） --------
   await page.evaluate(async () => {
     // getTree 返回 [根节点(id "0")]，其 children 才是书签栏/其他书签/移动设备书签。
@@ -122,7 +146,7 @@ try {
     const folder = await chrome.bookmarks.create({ parentId: root.id, title: '测试文件夹' })
     await chrome.bookmarks.create({ parentId: folder.id, title: 'Alpha', url: 'https://alpha.example' })
     await chrome.bookmarks.create({ parentId: folder.id, title: 'Beta', url: 'https://beta.example' })
-    await chrome.bookmarks.create({ parentId: root.id, title: '直接书签', url: 'https://direct.example' })
+    await chrome.bookmarks.create({ parentId: root.id, title: '直接书签', url: 'data:text/html,direct-example' })
   })
   await page.waitForTimeout(1500) // 事件广播 → 防抖重载
 
@@ -272,6 +296,39 @@ try {
     removedOk.folderGone && removedOk.alphaGone && removedOk.rootKept,
     JSON.stringify(removedOk),
   )
+
+  // ---- 6. 搜索 Popup（能力 N：快捷键弹出的大搜索框，不跳转编辑器） ---------
+  // 直接导航 popup 页面验证（真实 popup 窗口需用户手势触发，页面逻辑一致）。
+  const popupPage = await context.newPage()
+  popupPage.on('pageerror', (err) => console.warn('[linknest] popup pageerror:', String(err)))
+  await popupPage.goto(`chrome-extension://${extensionId}/search-popup.html`, { waitUntil: 'load' })
+  await popupPage.waitForTimeout(400)
+  const popupReady = await popupPage.evaluate(() => ({
+    inputFocused: document.activeElement?.tagName === 'INPUT',
+    hasEditorEntry: document.body.innerText.includes('在编辑器中打开'),
+  }))
+  check('搜索 Popup 打开并自动聚焦输入框', popupReady.inputFocused)
+  check('搜索 Popup 底部编辑器入口', popupReady.hasEditorEntry)
+  // 输入关键词 → 命中「直接书签」（测试 5 未删除，仍在 LN 测试根下）。
+  await popupPage.keyboard.type('直接')
+  await popupPage.waitForTimeout(600)
+  const popupHits = await popupPage.evaluate(
+    () => document.body.innerText.includes('直接书签'),
+  )
+  check('搜索 Popup 命中（直接书签）', popupHits)
+  // 点击选中结果行（替代键盘 Enter，避免焦点/按键在 headless popup 的不可控性）。
+  const popupOpenPromise = context.waitForEvent('page', { timeout: 8000 })
+  await popupPage.getByText('直接书签', { exact: true }).first().click()
+  let openedUrl = ''
+  try {
+    const opened = await popupOpenPromise
+    openedUrl = opened.url()
+    await opened.close().catch(() => {})
+  } catch {
+    // 打开失败时 url 保持空，断言失败。
+  }
+  check('搜索 Popup 点击结果打开（真实新标签页）', openedUrl.includes('direct-example'), openedUrl)
+  await popupPage.close().catch(() => {})
 
   // ---- 5. 截图 -------------------------------------------------------------
   await page.screenshot({ path: join(OUT_DIR, 'verify-ext.png') })

@@ -7,6 +7,62 @@
 
 ## [未发布]
 
+### 新增（阶段五：搜索、撤销重做、设置与快捷来源）
+
+- **能力 N 搜索与过滤**：工具栏搜索框激活（150ms 防抖实时结果，受控输入）；
+  搜索范围标题 / URL / **标签**（能力 K 标签数据）/ 描述字段预留；多关键词
+  空格分隔 AND、大小写不敏感；`#` 前缀标签联想（`parseSearchQuery` /
+  `filterTagSuggestions` 纯函数，popover 按频次排序 + 方向键/Enter 选择，
+  多标签叠加 AND 过滤）；结果模式侧栏切换（`SearchResults`：命中片段
+  `<mark>` 高亮 + 面包屑路径 + 标签 chips + 结果计数），点击定位画布保持
+  搜索状态；结果上限 200 + 「结果过多」提示；空态 / 无结果态；
+  **浏览器级快捷键 `Ctrl/Cmd+Shift+K` 就地弹出搜索 popup**（不跳转编辑器、
+  不注入页面，`chrome://` 等特殊页面同样可用；manifest `_execute_action` +
+  `action.default_popup: search-popup.html`，SW 零逻辑、零新权限；键位选型
+  排除 macOS 全屏 `Cmd+Shift+F` 与 DevTools 冲突后调研确定）：popup 大搜索
+  框置顶打开即聚焦（440px 面板），直读 `chrome.bookmarks.getTree` +
+  `linknest:meta:v1`（数据恒最新），实时搜索（标题/URL/标签 AND + `#` 标签
+  联想与编辑器内一致）、↑/↓ 选择、Enter/单击新标签页打开、命中文件夹 →
+  `index.html#focus=<id>` hash 通道定位编辑器节点、底部「在编辑器中打开」；
+  点击工具栏图标同弹搜索框；编辑器内搜索保留（页内 `/` 与 `Ctrl/Cmd+F`
+  聚焦工具栏搜索框，Esc 清词 → 退出结果模式）
+- **能力 O 命令模式撤销/重做**：`CommandStack`（undo/redo 双栈、深度 50
+  FIFO、新命令清空 redo、subscribe 通知、失败保留栈顶）+ 四类命令工厂
+  `buildCreateCommand`（undo 删除 / redo 重建新 id 引用随链更新）、
+  `buildRemoveCommand`（undo 按删除前子树快照递归重建 + 备份元数据按新 id
+  映射写回 / redo 再删当前引用）、`buildMoveCommand`（正向/反向 spec 互移）、
+  `buildUpdateCommand`（原值/新值写回）；全部结构写操作入栈（对话框创建 /
+  内联新建 / 删除 / 画布与侧栏拖拽 / 按名称排序 / 标题与 URL 编辑 / 画布
+  重命名）；键位 Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z 与 Ctrl+Y，工具栏撤销/重做
+  按钮（栈空禁用）；undo/redo 后整树重读收敛画布；失败 notice「无法撤销：
+  项目已变更」保留栈顶；完成提示「已删除 N 项 · 撤销」风格文案
+- **能力 P 设置面板**：工具栏齿轮入口 + 右侧滑出 drawer（`SettingsDrawer`，
+  Esc/遮罩关闭）；外观组（主题三态 light/dark/system、语言、显示模式、
+  显示网站图标开关）+ 行为组（默认展开深度 0-3、删除书签前确认）；
+  `settings:v1` 新增 `defaultExpandDepth`（旧文档缺字段回落默认值非破坏性
+  兜底）；深度变更经一次性展开覆盖（`buildExpandDepthOverride`）+ 清持久化
+  快照 + 画布重建；favicon 开关经 `resolveFavicon` 降级默认图标；恢复默认
+  按钮；跨页 onChanged 同步复用
+- **能力 Q 新建书签快捷来源**：`CreateDialog` 三数据源页签（手动输入 /
+  打开的标签页 / 浏览记录，仅新建书签）；标签页按窗口查询
+  （`queryBookmarkableTabs`）、历史 200ms 防抖搜索（`searchHistory`，
+  maxResults 50）+ 相对时间（今天/昨天/N 天前）；候选点击填充表单可再编辑；
+  `isBookmarkableUrl` 过滤内部页（chrome://、edge://、chrome-extension://
+  等）与协议白名单外 URL；**权限最小化**：`tabs`/`history` 以
+  `optional_permissions` 声明，运行时 `permissions.contains/request` 按需
+  申请，拒绝降级引导态（`PermissionGate`），mock 环境演示候选数据；
+  兼容层 `platform/quick-sources.ts`（tabs/history/permissions 抽象 + 注入）
+- **能力 K 补充：标签编辑与存储**：`metadata-store`（`linknest:meta:v1`
+  稀疏文档，基于 `DocumentStore` 版本化 + 防抖持久化 + onChanged 跨页同步 +
+  损坏备份 + 配额降级；`setTags` 归一化 trim/去重/截断 32 字符/上限 16 个，
+  空数组清除条目；`allTags` 全集按频次排序）；属性面板标签 chips 编辑
+  （回车添加、× 移除、datalist 自动补全）；能力 E 清理链路接回（onRemoved
+  快照 deleteMany + GC 对账孤儿清理）；标签编辑不进撤销栈（设计决策）
+- 测试：metadata-store 8 项、search 纯函数 15 项、command-stack/factory
+  8 项、quick-sources 4 项；单测共 215 项（16 文件）；e2e 撤销断言由阶段三
+  「Ctrl+Z 无效果」演进为「删除 → Ctrl+Z 恢复 → Ctrl+Shift+Z 重做 →
+  测试后置复原」正向验证；verify 与 verify:ext 全绿
+
 ### 新增（阶段四：显示模式与右键菜单体系）
 
 - **能力 J 显示模式**：`detail`（详细：图标 + 标题 + URL 行 / 计数角标）

@@ -8,7 +8,7 @@ const zhCN = {
   'app.tagline': '可视化书签管理器',
 
   // 工具栏
-  'toolbar.searchPlaceholder': '搜索书签（阶段五提供）',
+  'toolbar.searchPlaceholder': '搜索标题、链接或标签（#标签）',
   'toolbar.zoomIn': '放大',
   'toolbar.zoomOut': '缩小',
   'toolbar.resetZoom': '重置缩放',
@@ -68,6 +68,18 @@ const zhCN = {
   'create.failedManaged': '该位置由您的组织管理，无法创建',
   'create.failed': '创建失败',
   'create.inlineDefault': '新建文件夹',
+  'create.source.manual': '手动输入',
+  'create.source.tabs': '打开的标签页',
+  'create.source.history': '浏览记录',
+  'create.tabs.empty': '暂无打开的标签页',
+  'create.tabs.error': '加载标签页失败，请重试',
+  'create.history.empty': '暂无浏览记录',
+  'create.history.noMatch': '无匹配记录',
+  'create.history.searchPlaceholder': '搜索标题或链接',
+  'create.history.today': '今天',
+  'create.history.yesterday': '昨天',
+  'create.history.daysAgo': '{n} 天前',
+  'create.history.date': 'MM/DD',
 
   // 右键菜单（能力 A / B / L；落点语义不写入文案，由菜单项区分）
   'menu.newBookmark': '新建书签',
@@ -149,15 +161,57 @@ const zhCN = {
   // 存储（能力 D）
   'storage.quota': '存储空间不足，部分设置可能不会保留',
 
-  // 设置面板（阶段五实现，先占位文案）
+  // 设置面板（能力 P）
   'settings.title': '设置',
+  'settings.close': '关闭设置',
+  'settings.group.appearance': '外观',
+  'settings.group.behavior': '行为',
+  'settings.theme': '主题',
+  'settings.theme.light': '浅色',
+  'settings.theme.dark': '深色',
+  'settings.theme.system': '跟随系统',
+  'settings.locale': '语言',
+  'settings.displayMode': '显示模式',
+  'settings.showFavicon': '显示网站图标',
+  'settings.expandDepth': '默认展开深度',
+  'settings.confirmDelete': '删除书签前确认',
+  'settings.reset': '恢复默认设置',
+
+  // 搜索（能力 N）
+  'search.empty': '输入关键词搜索标题、链接或标签',
+  'search.noResults': '无匹配结果',
+  'search.tooMany': '结果过多，请细化关键词',
+  'search.resultCount': '{count} 项结果',
+  'search.mode': '搜索模式 · Esc 退出',
+  'search.tagHint': '标签',
+
+  // 属性面板标签编辑（能力 K / N）
+  'inspector.field.tags': '标签',
+  'inspector.tags.placeholder': '输入标签后回车',
+  'inspector.tags.empty': '暂无标签',
+
+  // 快捷来源（能力 Q）
+  'quick.allowHint': '允许访问标签页与浏览记录，即可快速添加书签',
+  'quick.allow': '允许访问',
+
+  // 撤销/重做（能力 O）
+  'undo.title': '撤销',
+  'redo.title': '重做',
+  'undo.deleted': '已删除 {count} 项 · 撤销',
+  'undo.moved': '已移动 {count} 项 · 撤销',
+  'undo.created': '已新建 “{name}” · 撤销',
+  'undo.renamed': '已重命名 · 撤销',
+  'undo.undone': '已撤销',
+  'undo.redone': '已重做',
+  'undo.failed': '无法撤销：项目已变更',
+  'redo.failed': '无法重做：项目已变更',
 } as const
 
 const en: Record<MessageKey, string> = {
   'app.name': 'Linknest',
   'app.tagline': 'Visual Bookmark Manager',
 
-  'toolbar.searchPlaceholder': 'Search bookmarks (Phase 5)',
+  'toolbar.searchPlaceholder': 'Search titles, links or tags (#tag)',
   'toolbar.zoomIn': 'Zoom in',
   'toolbar.zoomOut': 'Zoom out',
   'toolbar.resetZoom': 'Reset zoom',
@@ -213,6 +267,18 @@ const en: Record<MessageKey, string> = {
   'create.failedManaged': 'This location is managed by your organization and cannot be modified',
   'create.failed': 'Create failed',
   'create.inlineDefault': 'New folder',
+  'create.source.manual': 'Manual',
+  'create.source.tabs': 'Open tabs',
+  'create.source.history': 'History',
+  'create.tabs.empty': 'No open tabs',
+  'create.tabs.error': 'Failed to load tabs — retry',
+  'create.history.empty': 'No browsing history',
+  'create.history.noMatch': 'No matching history',
+  'create.history.searchPlaceholder': 'Search title or link',
+  'create.history.today': 'Today',
+  'create.history.yesterday': 'Yesterday',
+  'create.history.daysAgo': '{n} days ago',
+  'create.history.date': 'MM/DD',
 
   'menu.newBookmark': 'New bookmark',
   'menu.newFolder': 'New folder',
@@ -290,6 +356,44 @@ const en: Record<MessageKey, string> = {
   'storage.quota': 'Storage quota exceeded — some settings may not be saved',
 
   'settings.title': 'Settings',
+  'settings.close': 'Close settings',
+  'settings.group.appearance': 'Appearance',
+  'settings.group.behavior': 'Behavior',
+  'settings.theme': 'Theme',
+  'settings.theme.light': 'Light',
+  'settings.theme.dark': 'Dark',
+  'settings.theme.system': 'System',
+  'settings.locale': 'Language',
+  'settings.displayMode': 'Display mode',
+  'settings.showFavicon': 'Show site icons',
+  'settings.expandDepth': 'Default expand depth',
+  'settings.confirmDelete': 'Confirm before deleting bookmarks',
+  'settings.reset': 'Reset to defaults',
+
+  'search.empty': 'Type keywords to search titles, links or tags',
+  'search.noResults': 'No matching results',
+  'search.tooMany': 'Too many results — refine your query',
+  'search.resultCount': '{count} result(s)',
+  'search.mode': 'Search mode · Esc to exit',
+  'search.tagHint': 'tags',
+
+  'inspector.field.tags': 'Tags',
+  'inspector.tags.placeholder': 'Type a tag and press Enter',
+  'inspector.tags.empty': 'No tags yet',
+
+  'quick.allowHint': 'Allow tabs & history access to add bookmarks faster',
+  'quick.allow': 'Allow access',
+
+  'undo.title': 'Undo',
+  'redo.title': 'Redo',
+  'undo.deleted': 'Deleted {count} item(s) · Undo',
+  'undo.moved': 'Moved {count} item(s) · Undo',
+  'undo.created': 'Created "{name}" · Undo',
+  'undo.renamed': 'Renamed · Undo',
+  'undo.undone': 'Undone',
+  'undo.redone': 'Redone',
+  'undo.failed': "Can't undo: items changed",
+  'redo.failed': "Can't redo: items changed",
 }
 
 export type Locale = 'zh-CN' | 'en'

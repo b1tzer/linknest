@@ -1,6 +1,7 @@
-import type { ReactNode } from 'react'
+import { useMemo, useState, type ReactNode, type RefObject } from 'react'
 import { useI18n } from '../../hooks/use-i18n'
 import { useEditorStore } from '../../stores/editor-store'
+import { filterTagSuggestions } from '../../features/search/search'
 
 export interface ToolbarProps {
   onZoomIn: () => void
@@ -8,6 +9,19 @@ export interface ToolbarProps {
   onResetZoom: () => void
   onFit: () => void
   onReload: () => void
+  /** 搜索（能力 N）：受控输入 + ref 供快捷键唤起聚焦。 */
+  searchQuery: string
+  onSearchChange: (value: string) => void
+  searchInputRef: RefObject<HTMLInputElement | null>
+  /** 全部已有标签（# 联想候选，按频次排序）。 */
+  allTags: Array<{ tag: string; count: number }>
+  /** 打开设置面板（能力 P）。 */
+  onOpenSettings: () => void
+  /** 撤销/重做（能力 O）：栈空禁用。 */
+  canUndo: boolean
+  canRedo: boolean
+  onUndo: () => void
+  onRedo: () => void
 }
 
 interface IconButtonProps {
@@ -32,7 +46,22 @@ function IconButton({ label, onClick, disabled, children }: IconButtonProps) {
   )
 }
 
-export function Toolbar({ onZoomIn, onZoomOut, onResetZoom, onFit, onReload }: ToolbarProps) {
+export function Toolbar({
+  onZoomIn,
+  onZoomOut,
+  onResetZoom,
+  onFit,
+  onReload,
+  searchQuery,
+  onSearchChange,
+  searchInputRef,
+  allTags,
+  onOpenSettings,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
+}: ToolbarProps) {
   const t = useI18n()
   const zoom = useEditorStore((s) => s.zoom)
   const theme = useEditorStore((s) => s.theme)
@@ -43,6 +72,32 @@ export function Toolbar({ onZoomIn, onZoomOut, onResetZoom, onFit, onReload }: T
 
   const toggleTheme = () => setTheme(theme === 'dark' ? 'light' : 'dark')
   const toggleLocale = () => setLocale(locale === 'zh-CN' ? 'en' : 'zh-CN')
+
+  // ---- # 标签联想（能力 N）：输入最后一个词以 # 开头时弹出候选 -------------
+  const [suggestIndex, setSuggestIndex] = useState(0)
+  const hashContext = useMemo(() => {
+    const words = searchQuery.split(/\s+/)
+    const last = words[words.length - 1] ?? ''
+    if (last.startsWith('#') && last.length > 1) {
+      return { prefix: last.slice(1), start: searchQuery.length - last.length }
+    }
+    return null
+  }, [searchQuery])
+  const suggestions = useMemo(
+    () => (hashContext ? filterTagSuggestions(allTags, hashContext.prefix) : []),
+    [hashContext, allTags],
+  )
+  const suggestOpen = hashContext !== null && suggestions.length > 0
+
+  const applySuggestion = (tag: string) => {
+    if (!hashContext) return
+    onSearchChange(`${searchQuery.slice(0, hashContext.start)}#${tag} `)
+    searchInputRef.current?.focus()
+  }
+
+  // 搜索框在搜索模式（快捷键唤起 / hash 冷启动 / 主动搜索）下强制可见；
+  // 窄屏（<md）默认隐藏，但唤起后必须显示，否则用户看不到搜索入口。
+  const searchMode = useEditorStore((s) => s.searchMode)
 
   return (
     <header className="flex h-13 shrink-0 items-center gap-2 border-b border-slate-200 bg-white/90 px-3 backdrop-blur dark:border-slate-800 dark:bg-slate-900/90">
@@ -66,14 +121,59 @@ export function Toolbar({ onZoomIn, onZoomOut, onResetZoom, onFit, onReload }: T
         </span>
       )}
 
-      {/* 搜索入口（阶段五实现，先占位） */}
-      <div className="mx-2 hidden min-w-40 flex-1 md:block">
+      {/* 搜索（能力 N）：实时搜索 + # 标签过滤 + 联想，Esc 清空退出结果模式 */}
+      <div className={`relative mx-2 min-w-40 flex-1 ${searchMode ? 'block' : 'hidden md:block'}`}>
         <input
+          ref={searchInputRef}
           type="search"
-          disabled
+          value={searchQuery}
           placeholder={t('toolbar.searchPlaceholder')}
-          className="h-8 w-full max-w-72 rounded-md border border-slate-200 bg-slate-50 px-3 text-xs text-slate-400 outline-none dark:border-slate-700 dark:bg-slate-800"
+          onChange={(e) => {
+            setSuggestIndex(0)
+            onSearchChange(e.target.value)
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation()
+              if (searchQuery) onSearchChange('')
+            } else if (suggestOpen && e.key === 'ArrowDown') {
+              e.preventDefault()
+              setSuggestIndex((i) => Math.min(i + 1, suggestions.length - 1))
+            } else if (suggestOpen && e.key === 'ArrowUp') {
+              e.preventDefault()
+              setSuggestIndex((i) => Math.max(i - 1, 0))
+            } else if (suggestOpen && e.key === 'Enter') {
+              e.preventDefault()
+              const pick = suggestions[suggestIndex]
+              if (pick) applySuggestion(pick.tag)
+            }
+          }}
+          className="h-8 w-full max-w-72 rounded-md border border-slate-200 bg-slate-50 px-3 text-xs text-slate-700 outline-none focus:border-indigo-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:focus:border-indigo-600"
         />
+        {/* # 标签联想 popover */}
+        {suggestOpen && (
+          <div className="absolute left-0 top-full z-50 mt-1 w-56 overflow-hidden rounded-md border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-700 dark:bg-slate-900">
+            <div className="px-2 pb-1 text-[10px] text-slate-400 dark:text-slate-500">
+              {t('search.tagHint')}
+            </div>
+            {suggestions.map((item, index) => (
+              <button
+                key={item.tag}
+                type="button"
+                onMouseEnter={() => setSuggestIndex(index)}
+                onClick={() => applySuggestion(item.tag)}
+                className={`flex w-full items-center justify-between px-2.5 py-1 text-left text-xs ${
+                  index === suggestIndex
+                    ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-200'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <span>#{item.tag}</span>
+                <span className="text-[10px] text-slate-400">{item.count}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="flex-1" />
@@ -112,6 +212,22 @@ export function Toolbar({ onZoomIn, onZoomOut, onResetZoom, onFit, onReload }: T
         </svg>
       </IconButton>
 
+      {/* 撤销 / 重做（能力 O） */}
+      <div className="flex items-center gap-0.5">
+        <IconButton label={t('undo.title')} onClick={onUndo} disabled={!canUndo}>
+          <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M9 14 4 9l5-5" />
+            <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+          </svg>
+        </IconButton>
+        <IconButton label={t('redo.title')} onClick={onRedo} disabled={!canRedo}>
+          <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="m15 14 5-5-5-5" />
+            <path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" />
+          </svg>
+        </IconButton>
+      </div>
+
       {/* 主题切换 */}
       <IconButton label={theme === 'dark' ? t('toolbar.theme.dark') : t('toolbar.theme.light')} onClick={toggleTheme}>
         {theme === 'dark' ? (
@@ -135,6 +251,14 @@ export function Toolbar({ onZoomIn, onZoomOut, onResetZoom, onFit, onReload }: T
       >
         {locale === 'zh-CN' ? 'EN' : '中文'}
       </button>
+
+      {/* 设置（能力 P） */}
+      <IconButton label={t('settings.title')} onClick={onOpenSettings}>
+        <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+          <circle cx="12" cy="12" r="3" />
+        </svg>
+      </IconButton>
     </header>
   )
 }

@@ -7,7 +7,8 @@
   "description": "以思维导图方式查看、整理和管理浏览器原生书签。",
   "minimum_chrome_version": "111",
   "action": {
-    "default_title": "打开 Linknest",
+    "default_title": "搜索书签（Linknest）",
+    "default_popup": "search-popup.html",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",
@@ -15,11 +16,18 @@
       "128": "icons/icon128.png"
     }
   },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": { "default": "Ctrl+Shift+K", "mac": "Command+Shift+K" },
+      "description": "搜索书签"
+    }
+  },
   "background": {
     "service_worker": "background.js",
     "type": "module"
   },
   "permissions": ["bookmarks", "storage"],
+  "optional_permissions": ["tabs", "history"],
   "host_permissions": [
     "https://www.google.com/s2/favicons*",
     "https://*.gstatic.com/faviconV2*"

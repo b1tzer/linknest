@@ -107,7 +107,14 @@ export class SettingsStore {
   }
 
   get(): AppSettings {
-    return cloneSettings(this.document.get().settings)
+    // 旧文档缺新字段（defaultExpandDepth 等）时回落默认值（非破坏性兜底）。
+    const raw = this.document.get().settings
+    return {
+      ...cloneSettings(raw),
+      ...{ panelState: { ...DEFAULT_SETTINGS.panelState, ...raw.panelState } },
+      defaultExpandDepth: raw.defaultExpandDepth ?? DEFAULT_SETTINGS.defaultExpandDepth,
+      confirmDeleteBookmark: raw.confirmDeleteBookmark ?? DEFAULT_SETTINGS.confirmDeleteBookmark,
+    }
   }
 
   /** 部分更新（合并语义）。 */

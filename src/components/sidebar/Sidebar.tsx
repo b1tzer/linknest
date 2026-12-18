@@ -11,6 +11,8 @@ import {
   resolveDropPosition,
   type SidebarDropPosition,
 } from '../../features/sidebar/sidebar-dnd'
+import { SearchResults } from './SearchResults'
+import type { SearchHit } from '../../features/search/search'
 
 /**
  * 侧栏：目录树 + 多选 + 拖拽（能力 M）。
@@ -43,6 +45,12 @@ export interface SidebarProps {
   onBlankContextMenu: (x: number, y: number) => void
   /** 拖拽落点（ids 为全集合，EditorPage 做祖先过滤与 moveBookmarks）。 */
   onDrop: (draggedIds: string[], targetId: string, position: SidebarDropPosition) => void
+  /** 搜索结果（能力 N；null = 非搜索模式，EditorPage 计算）。 */
+  searchHits: SearchHit[] | null
+  searchTruncated: boolean
+  searchKeywords: string[]
+  /** 结果点击 → 定位画布（保持搜索状态）。 */
+  onFocusResult: (id: string) => void
 }
 
 interface DragState {
@@ -167,11 +175,17 @@ export function Sidebar({
   onRowContextMenu,
   onBlankContextMenu,
   onDrop,
+  searchHits,
+  searchTruncated,
+  searchKeywords,
+  onFocusResult,
 }: SidebarProps) {
   const t = useI18n()
   const outline = useEditorStore((s) => s.outline)
   const selectionIds = useEditorStore((s) => s.selectionIds)
   const setSelectionIds = useEditorStore((s) => s.setSelectionIds)
+  const searchMode = useEditorStore((s) => s.searchMode)
+  const searchQuery = useEditorStore((s) => s.searchQuery)
   const scrollRef = useRef<HTMLDivElement | null>(null)
 
   const [dragState, setDragState] = useState<DragState | null>(null)
@@ -293,9 +307,11 @@ export function Sidebar({
     <aside className="flex h-full w-60 shrink-0 flex-col border-r border-slate-200 bg-white/60 dark:border-slate-800 dark:bg-slate-900/60">
       <div className="flex items-center gap-1 border-b border-slate-200 py-1.5 pl-3 pr-1.5 dark:border-slate-800">
         <div className="flex-1 text-xs font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">
-          {selectionIds.length > 1
-            ? t('sidebar.selectedCount', { count: selectionIds.length })
-            : t('sidebar.title')}
+          {searchMode
+            ? t('search.mode')
+            : selectionIds.length > 1
+              ? t('sidebar.selectedCount', { count: selectionIds.length })
+              : t('sidebar.title')}
         </div>
         {/* 新建书签 / 新建文件夹（VSCode action 风格：图标 + 悬浮提示，落点随高亮） */}
         <button
@@ -335,7 +351,15 @@ export function Sidebar({
           onBlankContextMenu(event.clientX, event.clientY)
         }}
       >
-        {outline.length === 0 ? (
+        {searchMode && searchHits !== null ? (
+          <SearchResults
+            hits={searchHits}
+            truncated={searchTruncated}
+            keywords={searchKeywords}
+            hasQuery={searchQuery.trim().length > 0}
+            onFocusResult={onFocusResult}
+          />
+        ) : outline.length === 0 ? (
           <p className="px-2 py-3 text-xs text-slate-400 dark:text-slate-500">{t('sidebar.empty')}</p>
         ) : (
           outline.map((item) => (

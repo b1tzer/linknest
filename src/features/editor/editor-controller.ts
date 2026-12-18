@@ -107,6 +107,8 @@ export interface EditorControllerCallbacks {
   onViewportMove: () => void
   /** 内联新建（能力 F：Tab / Shift+Enter / 双击空白），position 为落点语义。 */
   onInlineCreate: (position: InlineCreatePosition) => void
+  /** 页内搜索快捷键（`/` 或 Ctrl/Cmd+F，能力 N）：聚焦搜索框进入搜索模式。 */
+  onFocusSearch: () => void
   /** 当前内存书签树（H2 多选拖拽祖先过滤；移动操作事件时读取）。 */
   getRoots: () => BookmarkNode[]
 }
@@ -187,6 +189,7 @@ export class EditorController {
   private faviconStore: { scanAndFill: (scope: ParentNode) => void } | undefined
   private renameEditor: HTMLInputElement | undefined
   private defaultVariant: DisplayMode | undefined
+  private defaultExpandDepth: number | undefined
 
   /** 当前缩放值。 */
   get zoom(): number {
@@ -245,17 +248,21 @@ export class EditorController {
       expandedOverride?: Record<string, boolean>
       /** 全局显示模式（settings.defaultNodeVariant：compact / detail）。 */
       defaultVariant?: DisplayMode
+      /** 默认展开深度（能力 P；仅在无展开快照覆盖时生效）。 */
+      defaultExpandDepth?: number
     },
   ): Promise<void> {
     this.closeRename()
     this.resolveFavicon = services?.resolveFavicon
     this.faviconStore = services?.faviconStore
     this.defaultVariant = services?.defaultVariant
+    this.defaultExpandDepth = services?.defaultExpandDepth
     const mind = this.requireMind()
     const data = bookmarksToMindElixirData(roots, {
       resolveFavicon: this.resolveFavicon,
       expandedOverride: services?.expandedOverride,
       mode: this.defaultVariant,
+      defaultExpandDepth: this.defaultExpandDepth,
     })
     if (!this.initialized) {
       const isFirst = !this.initPromise
@@ -656,6 +663,7 @@ export class EditorController {
       resolveFavicon: this.resolveFavicon,
       expandedOverride: this.getExpandedState(),
       mode: this.defaultVariant,
+      defaultExpandDepth: this.defaultExpandDepth,
     })
     const applied = mind.diffRefresh(data)
     // 撤销基线防御清理（allowUndo:false 下幂等安全）。
@@ -827,6 +835,16 @@ export class EditorController {
         if (!position) return
         event.preventDefault()
         this.callbacks?.onInlineCreate(position)
+        return
+      }
+
+      // 能力 N：`/` 或 Ctrl/Cmd+F 聚焦搜索框（浏览器保留组合不劫持）。
+      if (
+        event.key === '/' ||
+        (event.key.toLowerCase() === 'f' && (event.ctrlKey || event.metaKey))
+      ) {
+        event.preventDefault()
+        this.callbacks?.onFocusSearch()
         return
       }
 

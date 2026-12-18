@@ -1,11 +1,12 @@
 # Linknest 阶段五设计:搜索、撤销重做与设置
 
-> 阶段五定位:**找得到、退得回、配得了**——搜索与过滤、命令模式撤销/重做、
-> 设置面板。其中「视图状态持久化」已随阶段二能力 D 提前交付,本阶段不再
-> 重复设计。
+> 阶段五定位:**找得到、退得回、配得了、加得快**——搜索与过滤、命令模式
+> 撤销/重做、设置面板,以及新建书签的标签页/历史快捷来源。其中「视图状态
+> 持久化」已随阶段二能力 D 提前交付,本阶段不再重复设计。
 >
-> 设计基准:Chrome 书签管理器(搜索框 + 「已删除·撤销」toast)、
-> VSCode/Office(Ctrl+Z 命令栈语义、Ctrl+Y 重做兼容)。
+> 设计基准:Chrome 书签管理器(搜索框 + 「已删除·撤销」toast + 地址栏
+> 星标加当前页)、VSCode/Office(Ctrl+Z 命令栈语义、Ctrl+Y 重做兼容)、
+> Raindrop(标签过滤 + 标签页/历史快捷添加)。
 > 约定:提示语简短精准;撤销提示为「动作 + 撤销」双要素,不打断用户;
 > 所有功能键盘可达。
 
@@ -16,9 +17,10 @@
 | N | 搜索与过滤 | 标题 / URL / 标签全文搜索 + 类型与标签过滤,浏览器级快捷键一键唤起 |
 | O | 命令模式撤销/重做 | 结构操作(create/remove/move/update)命令栈,Ctrl+Z 真实回滚浏览器 |
 | P | 设置面板 | 外观 / 行为两组侧滑面板,即改即存 |
+| Q | 新建书签快捷来源 | 新建书签时选择当前打开的标签页或浏览记录,一键填充标题与 URL |
 
 依赖:标签数据(阶段四 K)、ME 撤销栈隔离 `allowUndo: false`(阶段三 I)、
-存储 `settings:v1`(阶段二 D)。
+存储 `settings:v1`(阶段二 D)、创建服务 `createBookmark`(阶段二 A)。
 
 ---
 
@@ -28,8 +30,8 @@
 
 | 入口 | 行为 |
 |---|---|
-| **浏览器级快捷键 `Ctrl/Cmd+Shift+K`** | **任意页面唤起编辑器并聚焦搜索框**(见 §1.3) |
-| 工具栏搜索框(占位已留,阶段一禁用态激活) | 输入即搜,150ms 防抖,实时结果 |
+| **浏览器级快捷键 `Ctrl/Cmd+Shift+K`** | **任意页面就地弹出搜索 popup(大搜索框,不跳转编辑器)**(见 §1.3) |
+| 工具栏搜索框(编辑器页内) | 输入即搜,150ms 防抖,实时结果 |
 | `Ctrl/Cmd+F` / `/`(编辑器页内) | 聚焦搜索框(焦点不在输入控件时) |
 | `Esc` | 清空搜索并退出结果模式 |
 
@@ -58,23 +60,27 @@
 6. 超长查询(>100 字符)→ 截断(不报错);
 7. `#` 联想列表为空(尚无标签)→ 不弹联想,`#` 按普通字符搜索。
 
-### 1.3 浏览器级快捷键唤起(commands)
+### 1.3 浏览器级快捷键唤起(commands → 搜索 popup)
 
-**目标**:用户在任何标签页按下快捷键 → 打开/聚焦编辑器页 → 搜索框就绪,
-输入即检索(含 `#` 标签联想)。对齐 Chrome 书签管理器「快捷键直达搜索」
-与 Raindrop 全局唤起的行业惯例。
+**目标**:用户在任何标签页按下快捷键 → **就地弹出搜索 popup**(大搜索框,
+工具栏下方),**不跳转编辑器页、不注入页面**。对齐 Raindrop 全局搜索唤起的
+行业惯例;`chrome://` 等特殊页面同样可用,零新权限。
 
-**① manifest 声明**(`public/manifest.json` 新增):
+**① manifest 声明**(`public/manifest.json`):
 
 ```json
+"action": { "default_popup": "search-popup.html" },
 "commands": {
-  "quick-search": {
+  "_execute_action": {
     "suggested_key": { "default": "Ctrl+Shift+K", "mac": "Command+Shift+K" },
     "description": "搜索书签"
   }
 }
 ```
 
+- **方案取舍**:采用 `_execute_action`(触发 action = 弹出 popup)而非
+  自定义命令 + SW 跳转编辑器页——Chrome 25+ 老 API,无版本顾虑,
+  SW 零逻辑;点击工具栏图标同样弹出搜索框(入口一致);
 - 键位约束:MV3 commands 仅支持 `Ctrl/Alt`(+`Shift`)+ 字母/数字组合
   (mac 为 `Command`);建议键与浏览器内置键冲突时扩展键**不生效**,
   因此选型必须先排除浏览器保留组合;
@@ -92,55 +98,39 @@
   - ❌ `Ctrl/Cmd+/`(不可行):`/` 不在 commands API 支持键白名单
     (仅 A–Z、0–9 与 Comma/Period 等少量标准键),manifest 声明会被拒绝;
     编辑器页内聚焦搜索框由单按 `/` 覆盖(§1.1),无需修饰键;
-- 用户可在 `chrome://extensions/shortcuts` 自定义改绑,SW 按命令名
-  `quick-search` 分发,与具体键位解耦;
-- **冲突**:与其他扩展的默认键位冲突时 Chrome 强制解绑并提示用户自行
-  配置(浏览器侧处理,本扩展不干预);扩展命令仅在浏览器聚焦时生效,
-  与桌面应用(如 VS Code)键位互不干扰。
+- 用户可在 `chrome://extensions/shortcuts` 自定义改绑,与具体键位解耦;
+  与其他扩展冲突时 Chrome 自动解绑并提示用户自行配置(浏览器侧处理);
+  扩展命令仅在浏览器聚焦时生效,与桌面应用键位互不干扰。
 
-**② SW 处理**(`background/index.ts` 新增 `chrome.commands.onCommand`):
+**② 搜索 popup 页面**(新入口 `search-popup.html` + `src/pages/search-popup/`):
 
-```
-onCommand('quick-search')
-  ├─ 编辑器页已打开 → tabs.update({ active: true }) 聚焦标签页
-  │                    + tabs.sendMessage('linknest:focus-search')
-  ├─ 未打开 → tabs.create({ url: 'index.html#search' })
-  └─ 防重入:创建进行中(inflight 标记)再触发 → 仅聚焦不重复创建
-```
+- **形态**:440px 宽面板,大搜索框置顶(打开即聚焦,直接输入),结果列表
+  (图标 + 标题 + URL/面包屑 + 标签 chips),底部「结果计数 · Enter 打开」
+  +「在编辑器中打开」按钮;
+- **数据**:每次打开直读 `chrome.bookmarks.getTree` + `linknest:meta:v1`
+  标签(popup 生命周期短,数据恒最新,不维护状态);
+- **行为**:实时搜索(标题/URL/标签,AND 语义)+ `#` 标签联想(与编辑器内
+  搜索一致);↑/↓ 选择、Enter/单击 = 新标签页打开书签;命中文件夹 →
+  打开编辑器页并定位该节点(`index.html#focus=<id>` hash 通道,无消息
+  时序问题);Esc 关闭(popup 失焦自动关闭);
+- **编辑器内搜索保留**:工具栏搜索框 + 页内 `/`、`Ctrl/Cmd+F` 不变
+  (编辑器内整理场景);两处搜索共用 `features/search` 纯函数与标签联想。
 
-- 激活标签页用 `tabs.update({active: true})`(**无需 "tabs" 权限**,仅读取
-  敏感属性才需要);窗口聚焦属增强,`windows.update({focused: true})` 需
-  "windows" 权限——**不加**,维持权限最小化(现状 `bookmarks + storage`);
-- 消息失败(页面异常)→ 静默降级,编辑器页已激活可见即可。
+**③ 编辑器页 `#focus` hash 通道**(popup 文件夹命中跳转):
 
-**③ 页面侧双通道进入搜索模式**:
-
-- **冷启动通道**:`location.hash === '#search'` → 挂载完成后进入搜索模式
-  (聚焦搜索框 + 清空历史关键词),加载时读取一次并清掉 hash;
-  URL 参数无消息时序问题,页面未加载完也不会丢唤起;
-- **热页面通道**:`chrome.runtime.onMessage` 监听 `linknest:focus-search`
-  → 进入搜索模式(聚焦 + 全选现有关键词,便于直接换词重搜);
-- **进入搜索模式** = 侧栏切换结果模式 + 搜索框聚焦 + 状态栏显示
-  「搜索模式 · Esc 退出」;
-- **mock/demo 降级**:无 `chrome.commands` 的普通浏览器环境,页面内
-  `keydown` 监听 `Ctrl/Cmd+Shift+K` 兜底唤起(**仅非扩展环境启用**,
-  扩展环境只走 commands,避免双触发);
-- **浏览器保留组合避让**:页内 `Ctrl/Cmd+F`(查找)不劫持,聚焦搜索框
-  仅在焦点不在输入控件时生效(现有约定)。
+- `index.html#focus=<id>` → 挂载后轮询 `focusNode(id)` 定位(首次加载
+  异步完成,重试至多 10 轮 × 400ms),成功后清 hash;目标不存在静默。
 
 **④ 异常场景(快捷键链路)**:
 
-1. 快捷键按下时编辑器页正在加载中 → SW `inflight` 防重入,加载完成后
-   hash 通道自然进入搜索模式;
-2. 已打开多个编辑器页 → 聚焦最近活动的实例,消息广播至全部实例
-   (仅活动实例可见,无副作用);
-3. 用户改绑快捷键 → onCommand 按命令名分发,零代码适配;
-4. 扩展重载(开发热重载)期间按下 → SW 冷启动执行,无状态依赖;
-5. 建议键在用户环境被其他扩展占用 → Chrome 自动解绑本扩展命令,用户
-   在 `chrome://extensions/shortcuts` 改绑(不静默失效:安装/更新后
-   e2e 校验 `getAll()` 命令存在性,提示文案引导配置);
-6. mock 环境页内监听 `Ctrl/Cmd+Shift+K` 与浏览器默认行为无冲突
-   (Chrome/Edge 无此内置组合,`preventDefault` 兜底)。
+1. popup 打开瞬间书签被外部删除 → 数据每次打开重读,自然一致;
+2. 无结果 / 结果过多(>200)→ 空态文案 / 截断提示;
+3. 命中书签 URL 失效(书签本身 URL 已死)→ 新标签页打开由浏览器呈现
+   错误页,不阻塞 popup;
+4. 建议键被其他扩展占用 → Chrome 自动解绑,`chrome://extensions/
+   shortcuts` 改绑(浏览器侧提示);
+5. 用户改绑快捷键 → `_execute_action` 与具体键位解耦,零代码适配;
+6. 元数据文档缺失/损坏 → popup 搜索降级为标题/URL 维度,不影响使用。
 
 ---
 
@@ -240,29 +230,133 @@ interface Command {
 
 ---
 
-## 4. 测试与验收
+## 4. 能力 Q:新建书签的标签页与历史来源
+
+### 4.1 定位与权限决策(权限最小化)
+
+新建书签对话框(`CreateDialog`,阶段二)增加两个数据源:**当前打开的
+标签页** 与 **浏览记录**。选择任一候选 → 自动填充标题与 URL(可再编辑)→
+确认提交,复用能力 A 的 `createBookmark` 服务与 URL 校验。
+
+- **所需权限**:读取标签页标题/URL 需 `tabs`,读取浏览历史需 `history`;
+- **决策:采用 `optional_permissions` + 运行时申请**(行业最佳实践,
+  Raindrop 同款)——不在安装时索取,首次使用对应数据源时经
+  `chrome.permissions.request` 弹窗申请:
+  - 同意 → 数据源可用,偏好写入 `settings:v1`(不再重复申请);
+  - 拒绝 → 该来源降级隐藏 + 引导文案(可在 `chrome://extensions` 手动
+    开启),其余功能不受影响;
+- 理由:安装时提示「读取浏览记录」显著抬高信任门槛,而该功能仅新建
+  书签时用到,按需申请符合本项目的权限最小化约束(阶段一验证报告 §3.3);
+- **不可书签化的 URL 统一过滤**(能力 A 协议白名单 + 扩展自身页):
+  `chrome://`、`edge://`、`chrome-extension://`、`about:`、DevTools
+  页面不进候选列表。
+
+### 4.2 交互设计
+
+`CreateDialog` 增加数据源切换(顶部三个页签):
+
+**① 手动输入**(现状,默认)
+
+**② 打开的标签页**
+
+- `chrome.tabs.query({})` 列出全部窗口的标签页,**按窗口分组**(窗口名
+  作组头),每条显示 favicon + 标题 + host 截断;
+- 过滤:编辑器页自身、不可书签化 URL、无痕窗口(默认不查询);
+- 点击候选 → 填充「手动输入」页签的表单(标题 + URL),用户确认后提交;
+- 空态:「暂无打开的标签页」;
+- 刷新按钮(对话框打开期间新开/关闭标签页后手动刷新;打开时查询一次)。
+
+**③ 浏览记录**
+
+- 顶部小搜索框(按标题/URL 关键字,200ms 防抖)+ 列表(最近 50 条,
+  `chrome.history.search({text, maxResults: 50})`,recency 排序);
+- 每条显示 favicon + 标题 + URL + **相对时间**(今天 / 昨天 / N 天前);
+- 点击候选 → 填充表单,确认后提交;
+- 空态:无关键字时「暂无浏览记录」;搜索无命中「无匹配记录」。
+
+### 4.3 服务层与兼容层
+
+```ts
+// platform/tabs-api.ts —— chrome.tabs 子集抽象(与 bookmark-api 同模式)
+interface TabCandidate { windowId: number; title: string; url: string; favIconUrl?: string }
+queryBookmarkableTabs(): Promise<TabCandidate[]>
+
+// platform/history-api.ts —— chrome.history 子集抽象
+interface HistoryCandidate { title: string; url: string; lastVisitTime: number }
+searchHistory(text: string, maxResults: number): Promise<HistoryCandidate[]>
+```
+
+- 过滤纯函数 `isBookmarkableUrl(url)`(协议白名单复用能力 A 校验,剔除
+  内部页与 `chrome-extension://` 自身)与候选 → 表单填充逻辑均可单测;
+- **mock 降级**:无 `chrome.tabs`/`chrome.history` 的演示环境提供假数据
+  (演示树相关站点),数据源页签照常可用,行为与扩展环境一致;
+- **权限探测**:`chrome.permissions.contains({permissions:['tabs']})`
+  决定数据源是否可见;申请按钮内联在空态/引导条中。
+
+### 4.4 异常场景清单
+
+1. **权限被拒** → 数据源页签降级为引导态(「已拒绝访问,可在扩展管理页
+   开启」),不阻塞手动输入;
+2. **权限中途被撤销**(用户在扩展管理页关闭)→ `permissions.contains`
+   每次打开对话框时探测,页签即时隐藏;
+3. **无标签页 / 无历史** → 各自空态文案;
+4. **候选 URL 不可书签化** → 过滤,不进入列表;
+5. **选择后来源消失**(标签页被关闭 / 历史被清除)→ URL 已填充到表单,
+   创建不受影响;
+6. **tabs.query / history.search 异常**(浏览器内部错误)→ 该数据源显示
+   错误态 + 重试按钮,不弹全局错误;
+7. **历史量大** → maxResults 50 上限 + 搜索过滤,防 UI 卡顿(阶段六
+   压测衔接);
+8. **URL 重复添加**(同一 URL 已有书签)→ 允许(浏览器允许重复书签,
+   不同文件夹);创建后增量链路正常回声幂等。
+
+### 4.5 提示语(简短精准,中英)
+
+| 场景 | 中文 | English |
+|---|---|---|
+| 权限申请引导 | 允许访问标签页与浏览记录,即可快速添加书签 | Allow tabs & history access to add bookmarks faster |
+| 权限被拒降级 | 已拒绝访问,可在扩展管理页开启 | Access denied — enable it in extension settings |
+| 标签页空态 | 暂无打开的标签页 | No open tabs |
+| 历史空态 | 暂无浏览记录 | No browsing history |
+| 历史无命中 | 无匹配记录 | No matching history |
+| 添加成功 | 已添加书签 | Bookmark added |
+
+---
+
+## 5. 测试与验收
 
 - **单测**:搜索匹配(标题/URL/**标签**、多关键词 AND、大小写)、`#` 标签
   联想解析(单标签/叠加/空列表)、结果上限与空态、命令栈(进出栈、redo
   清空、深度淘汰)、四类命令 undo 语义(create/remove/move/update)、撤销前
   校验失败保留栈、toast 文案状态机、设置项读写与恢复默认;
+  `isBookmarkableUrl` 过滤(内部页/扩展页/白名单协议)、标签页候选按窗口
+  分组、历史候选相对时间格式化、候选 → 表单填充、权限拒绝降级状态机;
 - **e2e**(`verify` 扩展断言):搜索关键词 → 结果面板 + 高亮 → 点击定位;
-  `#标签` 过滤 → 仅该标签书签命中;**hash 通道**——`index.html#search`
-  加载后搜索框自动聚焦;`Ctrl+Z` 撤销删除 → `getTree` 验证重建(新 id);
+  `#标签` 过滤 → 仅该标签书签命中;**搜索 popup**——导航 popup 页自动
+  聚焦、输入命中、点击结果打开真实新标签页(`verify:ext` 扩展断言);
+  `Ctrl+Z` 撤销删除 → `getTree` 验证重建(新 id);
   `Ctrl+Y` 重做;撤销校验失败路径(外部先删);设置面板改主题 → 画布与跨页
-  同步;
+  同步;新建对话框「打开的标签页」→ 选择候选 → 提交 → `getTree` 验证
+  标题/URL 一致(真实 `chrome.tabs` 预置标签页);`permissions.request`
+  弹窗授予 → 数据源可用(CDP 处理权限弹窗);
 - **手动清单**(真实 Chrome):`chrome://extensions/shortcuts` 改绑后
-  快捷键生效;任意页面按快捷键 → 编辑器页聚焦 + 搜索框就绪;真实 Chrome
-  撤销删除后 favicon/展开状态表现;搜索大书签库响应(与阶段六压测衔接);
-  drawer 键盘可达性(Esc/焦点圈)。
+  快捷键生效;任意页面按快捷键 → 就地弹出搜索 popup(不跳转);chrome://
+  页面触发验证;点击工具栏图标同弹搜索框;真实 Chrome 撤销删除后
+  favicon/展开状态表现;搜索大书签库响应(与阶段六压测衔接);
+  drawer 键盘可达性(Esc/焦点圈);权限弹窗的拒绝路径 → 数据源降级且可
+  在扩展管理页恢复。
 
-## 5. 与阶段六的边界
+## 6. 与阶段六的边界
 
 - **阶段五不做**:大数据量(1000/5000/10000)性能压测与虚拟化(搜索上限
   200 已做防护,真实压测归阶段六)、双浏览器兼容矩阵与发布打包(含 Edge 下
-  commands 默认键位行为实测)、多标签页 LWW 单一写者(评估未决,转阶段六
-  收口);
+  commands 默认键位行为与 `optional_permissions` 弹窗文案实测)、多标签页
+  LWW 单一写者(评估未决,转阶段六收口);
 - **已提前交付并确认**:视图状态持久化(阶段二 D);
-- **快捷键权限说明**:`quick-search` 命令不新增任何权限(commands 声明 +
-  `tabs.update({active})` + 消息均为权限最小化路径);`windows.update
-  ({focused})` 需 "windows" 权限,设计上不采用,窗口聚焦降级为标签页激活。
+- **快捷键权限说明**:`_execute_action` + `default_popup` 方案**不新增任何
+  权限**(popup 直读 `chrome.bookmarks` / `chrome.storage`,已有权限覆盖;
+  打开新标签页用 `tabs.create` 无需 "tabs" 权限);搜索 popup 无需
+  SW、无需注入页面,`chrome://` 等特殊页面同样可用;
+- **能力 Q 权限说明**:`tabs` / `history` 以 `optional_permissions` 声明,
+  运行时按需申请、拒绝降级,安装时不索取(信任成本最低);Chrome Web Store
+  审核侧对该模式友好,Edge 行为差异归阶段六兼容矩阵实测。

@@ -440,12 +440,28 @@ try {
     reorderInjected?.ok === true && reorderResult.otherKept,
   )
 
-  // 能力 I：Ctrl+Z 不产生任何效果（ME 撤销栈已隔离，浏览器为唯一事实源）。
-  const undoBefore = await page.evaluate(() => document.querySelectorAll('.me-tpc').length)
+  // 能力 O（阶段五）：删除 → Ctrl+Z 撤销恢复 → Ctrl+Shift+Z 重做
+  // （能力 I 的「Ctrl+Z 无效果」断言随阶段五真撤销功能演进为正向验证）。
+  const undoBase = await page.evaluate(() => document.querySelectorAll('.me-tpc').length)
+  await page.locator('aside').getByText('哔哩哔哩', { exact: true }).click()
+  await page.waitForTimeout(400)
+  await page.keyboard.press('Delete')
+  await page.waitForTimeout(400)
+  await page.locator('[data-testid="confirm-dialog-submit"]').click()
+  await page.waitForTimeout(700)
+  const afterDelete = await page.evaluate(() => document.querySelectorAll('.me-tpc').length)
+  const deleteOk = afterDelete === undoBase - 1
   await page.keyboard.press('Control+z')
-  await page.waitForTimeout(500)
-  const undoAfter = await page.evaluate(() => document.querySelectorAll('.me-tpc').length)
-  check('Ctrl+Z 无效果（撤销时间线已隔离）', undoBefore === undoAfter, `${undoBefore} → ${undoAfter}`)
+  await page.waitForTimeout(900)
+  const afterUndo = await page.evaluate(() => document.querySelectorAll('.me-tpc').length)
+  check('删除 → Ctrl+Z 撤销恢复', deleteOk && afterUndo === undoBase, `${undoBase} → ${afterDelete} → ${afterUndo}`)
+  await page.keyboard.press('Control+Shift+z')
+  await page.waitForTimeout(900)
+  const afterRedo = await page.evaluate(() => document.querySelectorAll('.me-tpc').length)
+  check('Ctrl+Shift+Z 重做删除', afterRedo === afterDelete, `${afterDelete} → ${afterRedo}`)
+  // 测试后置复原：再撤销一次让被删节点恢复，不影响后续断言基线。
+  await page.keyboard.press('Control+z')
+  await page.waitForTimeout(900)
 
   // ---- 9.9 阶段四：能力 L 打开新标签页 / 复制链接（真实 tab 与剪贴板断言） --
   // 剪贴板权限（headless 下 navigator.clipboard 需要授权）。
@@ -454,7 +470,7 @@ try {
   })
   const popupPromise = page.waitForEvent('popup', { timeout: 8000 })
   // 先经侧栏定位（画布平移使节点回到视口，boundingBox 才可用）。
-  await page.locator('aside').getByText('知乎', { exact: true }).click()
+  await page.locator('aside').first().getByText('知乎', { exact: true }).click()
   await page.waitForTimeout(800)
   const zhihuBox = await page.locator('[data-nodeid="mebm-zhihu"]').boundingBox()
   await page.mouse.click(

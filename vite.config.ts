@@ -50,6 +50,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         editor: `${dirname}index.html`,
+        'search-popup': `${dirname}search-popup.html`,
         background: `${dirname}src/background/index.ts`,
       },
       output: {

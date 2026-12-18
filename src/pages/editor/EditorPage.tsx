@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CanvasHost, type CanvasHostHandle } from '../../components/editor/CanvasHost'
 import { Toolbar } from '../../components/toolbar/Toolbar'
 import { Sidebar } from '../../components/sidebar/Sidebar'
@@ -6,6 +6,7 @@ import { Inspector } from '../../components/inspector/Inspector'
 import { CreateDialog } from '../../components/dialogs/CreateDialog'
 import { ConfirmDialog } from '../../components/dialogs/ConfirmDialog'
 import { ContextMenu } from '../../components/editor/ContextMenu'
+import { SettingsDrawer } from '../../components/settings/SettingsDrawer'
 import {
   resolveContextMenuItems,
   type ContextMenuItemId,
@@ -46,13 +47,20 @@ import { subscribeBookmarkEvents } from '../../features/bookmarks/bookmark-event
 import type { BookmarkDelta } from '../../features/bookmarks/bookmark-events'
 import { detectEnvironment, isMockEnvironment } from '../../platform/browser'
 import { useEditorStore, type LastOperationInfo } from '../../stores/editor-store'
-import { bookmarkKind, type BookmarkNode } from '../../types/bookmarks'
+import {
+  bookmarkKind,
+  DEFAULT_SETTINGS,
+  type AppSettings,
+  type BookmarkMetadata,
+  type BookmarkNode,
+} from '../../types/bookmarks'
 import { initFaviconStore, getFaviconStore } from '../../features/favicons/favicon-service'
 import {
   initAppStores,
   getSettingsStore,
   getViewStateStore,
 } from '../../features/storage/app-stores'
+import { initMetadataStore, getMetadataStore } from '../../features/storage/metadata-store'
 import { buildSelectedNodeInfo } from '../../features/editor/selection'
 import { filterSelectionDeleted } from '../../features/sidebar/sidebar-selection'
 import {
@@ -60,6 +68,22 @@ import {
   type SidebarDropPosition,
 } from '../../features/sidebar/sidebar-dnd'
 import { resolveDisplayMode, type DisplayMode } from '../../adapters/node-templates'
+import {
+  parseSearchQuery,
+  searchBookmarks,
+  type SearchHit,
+} from '../../features/search/search'
+import {
+  hasExtensionPermission,
+  requestExtensionPermission,
+} from '../../platform/quick-sources'
+import { CommandStack } from '../../features/undo/command-stack'
+import {
+  buildCreateCommand,
+  buildMoveCommand,
+  buildRemoveCommand,
+  buildUpdateCommand,
+} from '../../features/undo/command-factory'
 
 /** 新建对话框状态（能力 A）。 */
 interface CreateDialogState {
@@ -92,6 +116,24 @@ interface ContextMenuState {
 
 const VIEW_STATE_SAVE_MS = 500
 
+/** 按深度构建展开覆盖（能力 P：默认展开深度变更时一次性应用）。 */
+function buildExpandDepthOverride(
+  roots: BookmarkNode[],
+  depth: number,
+): Record<string, boolean> {
+  const out: Record<string, boolean> = {}
+  const walk = (nodes: BookmarkNode[], d: number) => {
+    for (const node of nodes) {
+      if (bookmarkKind(node) === 'folder') {
+        out[node.id] = d < depth
+        if (node.children) walk(node.children, d + 1)
+      }
+    }
+  }
+  walk(roots, 0)
+  return out
+}
+
 export function EditorPage() {
   const t = useI18n()
   const controllerRef = useRef<EditorController | null>(null)
@@ -100,8 +142,23 @@ export function EditorPage() {
   const [deleteSession, setDeleteSession] = useState<DeleteSessionState | null>(null)
   const [deleteBusy, setDeleteBusy] = useState(false)
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
+  /** 快捷来源权限（能力 Q：打开创建对话框时探测）。 */
+  const [tabsGranted, setTabsGranted] = useState(false)
+  const [historyGranted, setHistoryGranted] = useState(false)
   /** 全局显示模式（settings.defaultNodeVariant：compact / detail）。 */
   const [displayMode, setDisplayMode] = useState<DisplayMode>('detail')
+  /** 搜索框 ref（页内快捷键 / 浏览器级快捷键唤起聚焦）。 */
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
+  /** 设置面板开关（能力 P）。 */
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  /** 设置文档响应式镜像（跨页 onChanged 同步 → 面板即改即新）。 */
+  const [settingsDoc, setSettingsDoc] = useState<AppSettings>(() => getSettingsStore().get())
+  /** 默认展开深度变更的一次性覆盖（reload 时消费并清空）。 */
+  const expandDepthOverrideRef = useRef<Record<string, boolean> | undefined>(undefined)
+  /** 命令栈（能力 O：结构操作撤销/重做，惰性单例）。 */
+  const [commandStack] = useState(() => new CommandStack())
+  const [canUndo, setCanUndo] = useState(() => commandStack.canUndo())
+  const [canRedo, setCanRedo] = useState(() => commandStack.canRedo())
   const viewStateTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   /** deleteSession 镜像（G2：事件链路无闭包访问 React state，用 ref 读取最新值）。 */
   const deleteSessionRef = useRef<DeleteSessionState | null>(null)
@@ -116,17 +173,20 @@ export function EditorPage() {
   const initTheme = useRef<'light' | 'dark' | null>(null)
   const initLocale = useRef<'zh-CN' | 'en' | null>(null)
 
-  // ---- 存储初始化（能力 D：view-state / settings） -----------------------
+  // ---- 存储初始化（能力 D：view-state / settings / metadata） -------------
   useEffect(() => {
     const isExtension = !isMockEnvironment()
     const { viewState, settings } = initAppStores(isExtension)
+    const metadata = initMetadataStore(isExtension)
     void viewState.init()
+    void metadata.init()
 
     const onPersistError = () => {
       useEditorStore.getState().setNotice('storage.quota')
     }
     viewState.onPersistError = onPersistError
     settings.onPersistError = onPersistError
+    metadata.onPersistError = onPersistError
 
     // 恢复持久化设置（theme / locale / 显示模式）；多标签页 onChanged 同步复用同一路径。
     const applySettings = () => {
@@ -139,6 +199,7 @@ export function EditorPage() {
       if (store.theme !== resolved) store.setTheme(resolved)
       if (store.locale !== doc.locale) store.setLocale(doc.locale)
       setDisplayMode(resolveDisplayMode(doc.defaultNodeVariant))
+      setSettingsDoc(doc)
     }
     void settings.init().then(applySettings)
     // 多标签页并发：其他标签页写入 → onChanged → 同步本页。
@@ -148,6 +209,7 @@ export function EditorPage() {
     const onBeforeUnload = () => {
       void getViewStateStore().flush()
       void getSettingsStore().flush()
+      void getMetadataStore().flush()
     }
     window.addEventListener('beforeunload', onBeforeUnload)
     return () => window.removeEventListener('beforeunload', onBeforeUnload)
@@ -177,9 +239,15 @@ export function EditorPage() {
     }, VIEW_STATE_SAVE_MS)
   }, [saveViewStateNow])
 
-  // ---- GC 对账（能力 E 兜底路径：幽灵展开与选中） ------------------------
+  // ---- GC 对账（能力 E 兜底路径：孤儿元数据 / 幽灵展开与选中） -----------
   const reconcileStorage = useCallback((roots: BookmarkNode[]) => {
     const ids = new Set(flattenBookmarks(roots).map((n) => n.id))
+    // 孤儿元数据：页面关闭期间被外部删除的节点（能力 E / N 标签数据）。
+    const orphans = getMetadataStore()
+      .entries()
+      .filter(([id]) => !ids.has(id))
+      .map(([id]) => id)
+    if (orphans.length > 0) getMetadataStore().deleteMany(orphans)
     // 幽灵视图状态：expandedNodeIds / selectedNodeId 过滤。
     const viewState = getViewStateStore().get()
     const ghost = viewState.expandedNodeIds.filter((id) => !ids.has(id))
@@ -206,13 +274,20 @@ export function EditorPage() {
         faviconStore.init(),
         getViewStateStore().init(),
         getSettingsStore().init(),
+        getMetadataStore().init(),
       ])
       const roots = await loadBookmarkTree()
 
-      // 展开状态：会话内重载用画布当前状态；首次加载用持久化视图状态。
+      // 展开状态：深度设置一次性覆盖 > 会话内画布状态 > 持久化视图状态。
+      const depthOverride = expandDepthOverrideRef.current
+      expandDepthOverrideRef.current = undefined
       const live = controller.getExpandedState()
       let expandedOverride: Record<string, boolean>
-      if (Object.keys(live).length > 0) {
+      if (depthOverride) {
+        expandedOverride = depthOverride
+        // 深度覆盖后清空持久化快照（新深度成为基线）。
+        getViewStateStore().update({ expandedNodeIds: [], expandedCaptured: false })
+      } else if (Object.keys(live).length > 0) {
         expandedOverride = live
       } else {
         const saved = getViewStateStore().get()
@@ -230,11 +305,14 @@ export function EditorPage() {
         }
       }
 
+      const settings = getSettingsStore().get()
       await controller.loadBookmarks(roots, {
-        resolveFavicon: (url) => faviconStore.templateData(url),
+        // 显示网站图标开关（能力 P）：关闭时全部回退默认图标。
+        resolveFavicon: settings.showFavicon === false ? undefined : (url) => faviconStore.templateData(url),
         faviconStore: getFaviconStore(),
         expandedOverride,
-        defaultVariant: resolveDisplayMode(getSettingsStore().get().defaultNodeVariant),
+        defaultVariant: resolveDisplayMode(settings.defaultNodeVariant),
+        defaultExpandDepth: settings.defaultExpandDepth ?? 2,
       })
       store.setRoots(roots)
       store.setStatus('ready')
@@ -291,6 +369,8 @@ export function EditorPage() {
         if (delta.type === 'removed') {
           const removedIds = new Set(flattenBookmarks([delta.node]).map((n) => n.id))
           getViewStateStore().filterDeleted(removedIds)
+          // 能力 E / N：被删子树元数据（标签）一次性清理。
+          getMetadataStore().deleteMany([...removedIds])
           // 能力 M：多选集合成员被外部删除 → 清理 selectionIds
           // （与幽灵展开清理同机制）。
           const stateNow = useEditorStore.getState()
@@ -375,6 +455,13 @@ export function EditorPage() {
           at: Date.now(),
           createTitle: node.title,
         })
+        // 能力 O：内联新建同样入栈（undo = 删除；redo = 重建）。
+        commandStack.push(
+          buildCreateCommand(node, { parentId, index }),
+        )
+        useEditorStore
+          .getState()
+          .setNotice({ key: 'undo.created', params: { name: node.title } })
       } catch (error) {
         console.error('[linknest] inline create failed:', error)
         const message = error instanceof Error ? error.message : String(error)
@@ -389,14 +476,29 @@ export function EditorPage() {
         }
       }
     },
-    [reload, t],
+    [reload, t, commandStack],
   )
 
   // ---- 能力 M/H4：批量移动共享执行体（画布拖拽与侧栏拖拽同一服务层） ------
   const executeMoves = useCallback(
     async (specs: BookmarkMoveSpec[]): Promise<boolean> => {
+      // 能力 O：执行前记录原位置（undo 移回用）。
+      const rootsBefore = useEditorStore.getState().roots
       try {
         const executed = await moveBookmarks(specs)
+        // 能力 O：move 命令入栈（undo = 移回原位；redo = 重放）。
+        const inverse = executed.map((spec) => {
+          const before = findBookmarkById(rootsBefore, spec.id)
+          return {
+            id: spec.id,
+            parentId: before?.parentId ?? null,
+            index: before?.index ?? 0,
+          }
+        })
+        commandStack.push(buildMoveCommand(executed, inverse))
+        useEditorStore
+          .getState()
+          .setNotice({ key: 'undo.moved', params: { count: executed.length } })
         // H4：move 成功后按实际执行顺序先行更新内存树（与 create/remove
         // 先行更新策略统一，消除 300ms 回声窗口竞态；回声到达即 noop）。
         let roots = useEditorStore.getState().roots
@@ -429,7 +531,7 @@ export function EditorPage() {
         return false
       }
     },
-    [reload],
+    [reload, commandStack],
   )
 
   // ---- 能力 L：右键菜单打开（画布/侧栏共用入口） --------------------------
@@ -506,8 +608,14 @@ export function EditorPage() {
       if (children.length <= 1) return
       const sortedIds = sortChildrenByName(children, state.locale === 'zh-CN' ? 'zh' : 'en')
       const specs = sortedIds.map((childId, index) => ({ id: childId, parentId: id, index }))
+      const beforePositions = specs.map((spec) => {
+        const child = children.find((c) => c.id === spec.id)
+        return { id: spec.id, parentId: id, index: child?.index ?? spec.index }
+      })
       try {
         await moveBookmarks(specs)
+        // 能力 O：按名称排序入栈（undo = 恢复原顺序）。
+        commandStack.push(buildMoveCommand(specs, beforePositions))
         // 先行更新内存树（reordered delta 复用 H9 校验与画布增量链路）。
         const outcome = applyDeltaToTree(state.roots, { type: 'reordered', id, childIds: sortedIds })
         if (outcome.result === 'applied') {
@@ -525,7 +633,7 @@ export function EditorPage() {
         void reload()
       }
     },
-    [reload],
+    [reload, commandStack],
   )
 
   /** 侧栏拖拽落点执行（能力 M：与画布拖拽同一服务层/提示/回滚策略）。 */
@@ -593,6 +701,7 @@ export function EditorPage() {
   /** 标题提交：updateBookmark → 先行更新内存树/画布 → 刷新选中。 */
   const handleUpdateTitle = useCallback(
     async (id: string, title: string): Promise<boolean> => {
+      const previousTitle = findBookmarkById(useEditorStore.getState().roots, id)?.title
       try {
         const updated = await updateBookmark(id, { title })
         const state = useEditorStore.getState()
@@ -608,6 +717,13 @@ export function EditorPage() {
             outcome.roots,
           )
         }
+        // 能力 O：update 命令入栈（undo = 写回原值；redo = 写回新值）。
+        if (previousTitle !== undefined && previousTitle !== title) {
+          commandStack.push(
+            buildUpdateCommand(id, { title: previousTitle }, { title }),
+          )
+          useEditorStore.getState().setNotice('undo.renamed')
+        }
         refreshSelection(id)
         return true
       } catch (error) {
@@ -622,12 +738,13 @@ export function EditorPage() {
         return false
       }
     },
-    [reload, refreshSelection],
+    [reload, refreshSelection, commandStack],
   )
 
   /** URL 提交：favicon 按新 URL 重走缓存（缓存 key 是 host）；节点重建复用局部链路。 */
   const handleUpdateUrl = useCallback(
     async (id: string, url: string): Promise<boolean> => {
+      const previousUrl = findBookmarkById(useEditorStore.getState().roots, id)?.url
       try {
         const updated = await updateBookmark(id, { url })
         const state = useEditorStore.getState()
@@ -638,6 +755,13 @@ export function EditorPage() {
             { type: 'changed', id, url: updated.url },
             outcome.roots,
           )
+        }
+        // 能力 O：URL 编辑入栈（undo = 写回原 URL）。
+        if (previousUrl !== undefined && previousUrl !== url) {
+          commandStack.push(
+            buildUpdateCommand(id, { url: previousUrl }, { url }),
+          )
+          useEditorStore.getState().setNotice('undo.renamed')
         }
         refreshSelection(id)
         return true
@@ -652,7 +776,7 @@ export function EditorPage() {
         return false
       }
     },
-    [reload, refreshSelection],
+    [reload, refreshSelection, commandStack],
   )
 
   /** 全局显示模式切换：settings 持久化 + 画布全部节点重建。 */
@@ -726,6 +850,10 @@ export function EditorPage() {
       onInlineCreate: (position) => {
         void handleInlineCreate(position)
       },
+      onFocusSearch: () => {
+        useEditorStore.getState().setSearchMode(true)
+        searchInputRef.current?.focus()
+      },
       onZoom: (zoom) => {
         useEditorStore.getState().setZoom(zoom)
         saveViewStateSoon()
@@ -752,6 +880,14 @@ export function EditorPage() {
               renameTitle: title,
               renameSynced: !isMockEnvironment(),
             })
+            // 能力 O：画布重命名入栈（undo = 写回原标题）。
+            const before = findBookmarkById(useEditorStore.getState().roots, id)
+            if (before && before.title !== title) {
+              commandStack.push(
+                buildUpdateCommand(id, { title: before.title }, { title }),
+              )
+              useEditorStore.getState().setNotice('undo.renamed')
+            }
           })
           .catch((error) => {
             console.error('[linknest] rename failed:', error)
@@ -765,7 +901,7 @@ export function EditorPage() {
       controller.destroy()
       controllerRef.current = null
     }
-  }, [reload, saveViewStateSoon, handleInlineCreate, executeMoves, openContextMenu])
+  }, [reload, saveViewStateSoon, handleInlineCreate, executeMoves, openContextMenu, commandStack])
 
   useEffect(() => {
     void reload()
@@ -784,6 +920,23 @@ export function EditorPage() {
   // ---- 环境与主题 -------------------------------------------------------
   useEffect(() => {
     useEditorStore.getState().setEnvironment(detectEnvironment())
+  }, [])
+
+  // ---- 搜索 Popup 跳转定位（能力 N：popup 命中文件夹 → index.html#focus=<id>）--
+  useEffect(() => {
+    const hash = window.location.hash
+    const match = /^#focus=(.+)$/.exec(hash)
+    if (!match) return
+    const id = decodeURIComponent(match[1])
+    history.replaceState(null, '', window.location.pathname + window.location.search)
+    // 画布就绪后定位（首次加载异步完成，重试几轮直到找到节点）。
+    let attempts = 0
+    const timer = setInterval(() => {
+      attempts += 1
+      const found = controllerRef.current?.focusNode(id) ?? false
+      if (found || attempts > 10) clearInterval(timer)
+    }, 400)
+    return () => clearInterval(timer)
   }, [])
 
   const theme = useEditorStore((s) => s.theme)
@@ -811,6 +964,133 @@ export function EditorPage() {
   const lastOperation = useEditorStore((s) => s.lastOperation)
   const notice = useEditorStore((s) => s.notice)
 
+  // ---- 能力 N：搜索状态与结果计算 ----------------------------------------
+  const searchQuery = useEditorStore((s) => s.searchQuery)
+  const searchMode = useEditorStore((s) => s.searchMode)
+  const searchRoots = useEditorStore((s) => s.roots)
+  /** 元数据变更响应式 tick（标签编辑 / 跨页同步后重算结果）。 */
+  const [metadataTick, setMetadataTick] = useState(0)
+  useEffect(() => {
+    return getMetadataStore().subscribe(() => setMetadataTick((n) => n + 1))
+  }, [])
+
+  const searchOutcome = useMemo(() => {
+    if (!searchMode) return null
+    const metadataById: Record<string, { bookmarkId: string; tags?: string[] }> = {}
+    for (const [id, meta] of getMetadataStore().entries()) metadataById[id] = meta
+    const parsed = parseSearchQuery(searchQuery)
+    if (parsed.keywords.length === 0 && parsed.tags.length === 0) {
+      return { hits: [] as SearchHit[], truncated: false, keywords: [] as string[] }
+    }
+    const outcome = searchBookmarks(searchRoots, parsed, metadataById)
+    return {
+      hits: outcome.hits,
+      truncated: outcome.truncated,
+      keywords: parsed.keywords.map((k) => k.toLowerCase()),
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchRoots, searchQuery, searchMode, metadataTick])
+
+  const handleSearchChange = useCallback((value: string) => {
+    useEditorStore.getState().setSearchQuery(value)
+    useEditorStore.getState().setSearchMode(true)
+  }, [])
+
+  /** 结果点击 → 定位画布（展开祖先路径；保持搜索状态便于连续查看）。 */
+  const handleFocusResult = useCallback((id: string) => {
+    controllerRef.current?.focusNode(id)
+  }, [])
+
+  // ---- 能力 K：选中节点标签（属性面板编辑，元数据存储读写） ----------------
+  const selectedNodeForTags = useEditorStore((s) => s.selectedNode)
+  const selectedTags = useMemo(() => {
+    if (!selectedNodeForTags || selectedNodeForTags.kind === 'virtual-root') return []
+    return getMetadataStore().get(selectedNodeForTags.id)?.tags ?? []
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedNodeForTags, metadataTick])
+
+  const handleUpdateTags = useCallback((id: string, tags: string[]) => {
+    getMetadataStore().setTags(id, tags)
+  }, [])
+
+  // ---- 能力 P：设置面板编排 ----------------------------------------------
+  const handleSettingsChange = useCallback(
+    (patch: Partial<AppSettings>) => {
+      const prev = getSettingsStore().get()
+      getSettingsStore().update(patch)
+      // 展开深度变化 → 一次性深度覆盖（重建后生效，清持久化快照）。
+      if (
+        patch.defaultExpandDepth !== undefined &&
+        patch.defaultExpandDepth !== (prev.defaultExpandDepth ?? 2)
+      ) {
+        expandDepthOverrideRef.current = buildExpandDepthOverride(
+          useEditorStore.getState().roots,
+          patch.defaultExpandDepth,
+        )
+      }
+      // 深度 / 网站图标开关 → 画布重建（其余设置即改即生效无需重建）。
+      if (patch.defaultExpandDepth !== undefined || patch.showFavicon !== undefined) {
+        void reload()
+      }
+    },
+    [reload],
+  )
+
+  const handleSettingsReset = useCallback(() => {
+    getSettingsStore().update({ ...DEFAULT_SETTINGS })
+    expandDepthOverrideRef.current = buildExpandDepthOverride(
+      useEditorStore.getState().roots,
+      DEFAULT_SETTINGS.defaultExpandDepth,
+    )
+    void reload()
+  }, [reload])
+
+  // ---- 能力 O：撤销/重做编排 ----------------------------------------------
+  useEffect(() => {
+    const sync = () => {
+      setCanUndo(commandStack.canUndo())
+      setCanRedo(commandStack.canRedo())
+    }
+    return commandStack.subscribe(sync)
+  }, [commandStack])
+
+  const handleUndo = useCallback(async () => {
+    const ok = await commandStack.undo()
+    useEditorStore.getState().setNotice(ok ? 'undo.undone' : 'undo.failed')
+    if (ok) await reload()
+  }, [reload, commandStack])
+
+  const handleRedo = useCallback(async () => {
+    const ok = await commandStack.redo()
+    useEditorStore.getState().setNotice(ok ? 'undo.redone' : 'redo.failed')
+    if (ok) await reload()
+  }, [reload, commandStack])
+
+  /** 撤销键位（能力 O）：Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z 与 Ctrl+Y。 */
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return
+      }
+      const isUndo = event.key.toLowerCase() === 'z' && (event.ctrlKey || event.metaKey)
+      if (!isUndo && !(event.key.toLowerCase() === 'y' && (event.ctrlKey || event.metaKey))) return
+      event.preventDefault()
+      if (isUndo && event.shiftKey) {
+        void handleRedo()
+      } else if (isUndo) {
+        void handleUndo()
+      } else {
+        void handleRedo()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [handleUndo, handleRedo])
+
   // 临时提示自动清除。
   useEffect(() => {
     if (!notice) return
@@ -833,9 +1113,28 @@ export function EditorPage() {
     (kind: 'bookmark' | 'folder', parent?: { parentId?: string; index?: number; parentTitle?: string }) => {
       setContextMenu(null)
       setCreateDialog({ kind, ...parent })
+      // 能力 Q：打开对话框时探测快捷来源权限（拒绝 → 页签降级引导态）。
+      void Promise.all([hasExtensionPermission('tabs'), hasExtensionPermission('history')]).then(
+        ([tabsOk, historyOk]) => {
+          setTabsGranted(tabsOk)
+          setHistoryGranted(historyOk)
+        },
+      )
     },
     [],
   )
+
+  const handleRequestTabs = useCallback(async () => {
+    const ok = await requestExtensionPermission('tabs')
+    setTabsGranted(ok)
+    return ok
+  }, [])
+
+  const handleRequestHistory = useCallback(async () => {
+    const ok = await requestExtensionPermission('history')
+    setHistoryGranted(ok)
+    return ok
+  }, [])
 
   /**
    * 侧栏顶部入口：根据当前高亮位置决定落点——
@@ -938,6 +1237,13 @@ export function EditorPage() {
           at: Date.now(),
           createTitle: node.title,
         })
+        // 能力 O：create 命令入栈（undo = 删除；redo = 重建）。
+        commandStack.push(
+          buildCreateCommand(node, { parentId: dialog.parentId, index: dialog.index }),
+        )
+        useEditorStore
+          .getState()
+          .setNotice({ key: 'undo.created', params: { name: node.title } })
         return true
       } catch (error) {
         console.error('[linknest] create bookmark failed:', error)
@@ -953,7 +1259,7 @@ export function EditorPage() {
         return false
       }
     },
-    [createDialog, reload],
+    [createDialog, reload, commandStack],
   )
 
   // ---- 能力 B：删除书签/文件夹 -------------------------------------------
@@ -962,6 +1268,19 @@ export function EditorPage() {
       setDeleteBusy(true)
       // G1：删除前记录选中转移锚点（仅单选中且非根目录）。
       const anchor = buildDeleteFocusAnchor(useEditorStore.getState().roots, ids)
+      // 能力 O：删除前快照（顶层被删项，含完整子树）+ 被删子树元数据备份
+      // （undo 重建产生新 id 时映射写回）。
+      const rootsBefore = useEditorStore.getState().roots
+      const removedNodes: BookmarkNode[] = []
+      for (const id of ids) {
+        const node = findBookmarkById(rootsBefore, id)
+        if (node) removedNodes.push(node)
+      }
+      const flatRemoved = new Set(flattenBookmarks(removedNodes).map((n) => n.id))
+      const backupMetadata: Record<string, BookmarkMetadata> = {}
+      for (const [mid, meta] of getMetadataStore().entries()) {
+        if (flatRemoved.has(mid)) backupMetadata[mid] = meta
+      }
       try {
         const { removedIds } = await removeBookmarks(ids)
         setDeleteSessionSynced(null)
@@ -996,6 +1315,20 @@ export function EditorPage() {
           at: Date.now(),
           removedCount: removedIds.length,
         })
+        // 能力 O：remove 命令入栈（undo = 递归重建 + 元数据映射；redo = 再删）。
+        if (removedNodes.length > 0) {
+          commandStack.push(
+            buildRemoveCommand({ removedNodes, backupMetadata }, (mappings) => {
+              for (const mapping of mappings) {
+                const meta = backupMetadata[mapping.oldId]
+                if (meta?.tags) getMetadataStore().setTags(mapping.newId, meta.tags)
+              }
+            }),
+          )
+          useEditorStore
+            .getState()
+            .setNotice({ key: 'undo.deleted', params: { count: removedIds.length } })
+        }
       } catch (error) {
         console.error('[linknest] remove bookmarks failed:', error)
         setDeleteSessionSynced(null)
@@ -1007,7 +1340,7 @@ export function EditorPage() {
         setDeleteBusy(false)
       }
     },
-    [setDeleteSessionSynced],
+    [setDeleteSessionSynced, commandStack],
   )
 
   /** 分级确认构建（设计 2.2：单书签轻量 / 文件夹子树统计 / 根目录强确认 / 多选合并）。 */
@@ -1210,7 +1543,7 @@ export function EditorPage() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [createDialog, deleteSession, contextMenu, deleteBusy, requestDelete])
 
-  // Esc 清除侧栏多选（能力 M；输入控件内不拦截）。
+  // Esc：设置面板关闭 > 清除侧栏多选 > 退出搜索模式（能力 P / M / N）。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
@@ -1221,12 +1554,21 @@ export function EditorPage() {
       ) {
         return
       }
+      if (settingsOpen) {
+        setSettingsOpen(false)
+        return
+      }
       const state = useEditorStore.getState()
       if (state.selectionIds.length > 0) state.setSelectionIds([])
+      // 退出搜索：有词先清词（输入框内 Esc 已处理），无词退出结果模式。
+      if (state.searchMode) {
+        if (state.searchQuery) state.setSearchQuery('')
+        else state.setSearchMode(false)
+      }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
+  }, [settingsOpen])
 
   return (
     <div className="flex h-screen w-screen flex-col bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -1237,6 +1579,15 @@ export function EditorPage() {
         onResetZoom={() => controllerRef.current?.resetZoom()}
         onFit={() => controllerRef.current?.fit()}
         onReload={() => void reload()}
+        searchQuery={searchQuery}
+        onSearchChange={handleSearchChange}
+        searchInputRef={searchInputRef}
+        allTags={getMetadataStore().allTags()}
+        onOpenSettings={() => setSettingsOpen(true)}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        onUndo={() => void handleUndo()}
+        onRedo={() => void handleRedo()}
       />
 
       <div className="flex min-h-0 flex-1">
@@ -1247,6 +1598,10 @@ export function EditorPage() {
           onRowContextMenu={handleRowContextMenu}
           onBlankContextMenu={(x, y) => setContextMenu({ x, y, context: { kind: 'blank' } })}
           onDrop={handleSidebarDrop}
+          searchHits={searchOutcome?.hits ?? null}
+          searchTruncated={searchOutcome?.truncated ?? false}
+          searchKeywords={searchOutcome?.keywords ?? []}
+          onFocusResult={handleFocusResult}
         />
 
         <main className="relative min-w-0 flex-1">
@@ -1287,6 +1642,9 @@ export function EditorPage() {
           onUpdateUrl={handleUpdateUrl}
           displayMode={displayMode}
           onSetDisplayMode={handleSetDisplayMode}
+          tags={selectedTags}
+          allTags={getMetadataStore().allTags().map((item) => item.tag)}
+          onUpdateTags={handleUpdateTags}
         />
       </div>
 
@@ -1309,7 +1667,7 @@ export function EditorPage() {
         <span className="ml-auto hidden truncate md:inline">{t('status.dragHint')}</span>
       </footer>
 
-      {/* 新建对话框（能力 A） */}
+      {/* 新建对话框（能力 A + 能力 Q 快捷来源） */}
       {createDialog && (
         <CreateDialog
           input={{
@@ -1318,6 +1676,10 @@ export function EditorPage() {
           }}
           onCancel={() => setCreateDialog(null)}
           onSubmit={handleCreateSubmit}
+          tabsGranted={tabsGranted}
+          historyGranted={historyGranted}
+          onRequestTabs={handleRequestTabs}
+          onRequestHistory={handleRequestHistory}
         />
       )}
 
@@ -1354,6 +1716,15 @@ export function EditorPage() {
           onClose={() => setContextMenu(null)}
         />
       )}
+
+      {/* 设置面板（能力 P） */}
+      <SettingsDrawer
+        open={settingsOpen}
+        settings={settingsDoc}
+        onChange={handleSettingsChange}
+        onReset={handleSettingsReset}
+        onClose={() => setSettingsOpen(false)}
+      />
     </div>
   )
 }

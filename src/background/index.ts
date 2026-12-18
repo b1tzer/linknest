@@ -2,7 +2,6 @@
  * Manifest V3 Service Worker（后台）。
  *
  * 职责：
- *  - 点击工具栏图标 → 打开 Linknest 编辑器页面（action.onClicked）；
  *  - 订阅 chrome.bookmarks 全部事件（MV3 规范要求；编辑器页面自身直接订阅
  *    带防抖的书签事件即可感知变更，SW 监听保留作为未来徽章/统计能力的挂钩点，
  *    不再向页面广播，避免双路径造成多轮重载竞态）；
@@ -15,16 +14,10 @@
  * 注意：MV3 Service Worker 可能被浏览器休眠，这里不保存任何内存状态。
  */
 
-const EDITOR_PAGE = 'index.html'
 const FETCH_FAVICON_MESSAGE = 'linknest:fetch-favicon'
 
 const FAVICON_S2_URL = 'https://www.google.com/s2/favicons?sz=64&domain_url='
 const MAX_ICON_BYTES = 256 * 1024
-
-// 点击工具栏图标 → 打开编辑器页面。
-chrome.action.onClicked.addListener(() => {
-  void chrome.tabs.create({ url: chrome.runtime.getURL(EDITOR_PAGE) })
-})
 
 // 书签事件监听（见文件头说明）。
 let importInProgress = false
@@ -44,6 +37,9 @@ chrome.bookmarks.onImportBegan.addListener(() => {
 chrome.bookmarks.onImportEnded.addListener(() => {
   importInProgress = false
 })
+
+// 浏览器级快捷键 Ctrl/Cmd+Shift+K → manifest commands 的 `_execute_action`
+// 直接弹出搜索 popup（default_popup），无需 SW 逻辑；此处无 onCommand 监听。
 
 // favicon 拉取：SW fetch 不受 CORS 限制（host_permissions 限定 favicon 服务域）。
 // s2 服务实测会 301 → *.gstatic.com/faviconV2，两级权限均已声明。
