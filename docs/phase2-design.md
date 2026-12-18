@@ -2,7 +2,7 @@
 
 > 阶段二定位:**写操作闭环 + 变更精准响应 + 状态持久化**。
 > 本文档设计阶段二的全部能力、交互入口、边界场景与验收标准。
-> 阶段三(画布内联编辑、before 钩子开放)与阶段四(属性面板编辑元数据)不在本期,
+> 阶段三(画布内联编辑、before 钩子开放)与阶段四(显示模式、右键菜单)不在本期,
 > 边界见文末。
 
 ## 0. 能力清单
@@ -12,11 +12,11 @@
 | A | 创建书签/文件夹 | `chrome.bookmarks.create` 接入 + 新建 UI 入口 |
 | B | 删除书签/文件夹 | `chrome.bookmarks.remove` 接入 + 分级确认 |
 | C | 增量事件同步 | 事件 → 结构化 delta → 局部应用,整树重读降级为兜底 |
-| D | 元数据/视图状态存储 | `chrome.storage.local` 版本化 schema + 迁移框架 |
+| D | 视图状态存储 | `chrome.storage.local` 版本化 schema + 迁移框架 |
 | E | 外部删除清理 | onRemoved 快照清理 + 启动对账 GC |
 
 **架构约束不破**:书签 ID 仍是唯一关联标识,新建节点 ID 由浏览器生成,
-storage 只存配置/元数据/视图状态、绝不存书签副本。
+storage 只存配置/视图状态、绝不存书签副本。
 
 ---
 
@@ -107,7 +107,7 @@ removeBookmarks(ids: string[]): Promise<{ removedIds: string[] }>
   not found」;
 - **容错**:`No bookmark node with id` 视为已删除(竞态:删除瞬间被外部先
   删),不报错;其余错误(托管节点等)reject;
-- 返回实际移除的 id 集合(供元数据/视图状态清理与画布回滚判定)。
+- 返回实际移除的 id 集合(供视图状态清理与画布回滚判定)。
 
 ### 2.2 交互入口与分级确认(全场景)
 
@@ -123,11 +123,9 @@ removeBookmarks(ids: string[]): Promise<{ removedIds: string[] }>
 
 ### 2.3 删除后置处理(全场景)
 
-1. **元数据清理**:`onRemoved` 的 `removeInfo.node` 携带被删子树完整快照
-   → 收集全部后代 id → 清理对应 metadata(能力 E,统一走事件,不依赖删除
-   发起方);
-2. **视图状态清理**:被删 id 从 `expandedNodeIds`/`selectedNodeId` 移除
-   (否则残留导致下次加载选中幽灵节点);
+1. **视图状态清理**:`onRemoved` 的 `removeInfo.node` 携带被删子树完整快照
+   → 收集全部后代 id → 从 `expandedNodeIds`/`selectedNodeId` 移除
+   (统一走事件,不依赖删除发起方;否则残留导致下次加载选中幽灵节点);
 3. **选中态**:选中节点被删 → 属性面板清空;
 4. **画布/侧栏**:经增量链路局部移除;若增量校验失败 → 兜底重读;
 5. 删除后 `lastOperation` 记录 + 状态栏「已删除 X 项」;
@@ -150,8 +148,7 @@ removeBookmarks(ids: string[]): Promise<{ removedIds: string[] }>
 ### 3.1 问题
 
 现在任何事件 → 300ms 防抖 → **整树重读 + 全量 refresh**。副作用:自己操作
-的回声事件也触发重载(画布闪跳、选中/视口扰动)、大数据量下重读开销大、
-无法做元数据精确清理。
+的回声事件也触发重载(画布闪跳、选中/视口扰动)、大数据量下重读开销大。
 
 ### 3.2 Delta 模型
 
@@ -183,7 +180,7 @@ type BookmarkDelta =
 |---|---|---|---|
 | ① 精确局部更新 | 单事件且校验通过 | `changed` → 更新内存树节点 + `nodeObj.topic` + 重建节点 HTML + `linkDiv`(复用重命名局部更新链路);`created/moved/removed/reordered` → 内存树增删移 → ME 数据层操作后 `refresh` 单分支 | 展开状态靠 `expandedOverride` 保留 |
 | ② 批量顺序应用 | 防抖窗口多个 delta | 逐个应用,**应用前校验**:`parentId` 存在于内存树、`changed` 的 id 存在——不满足任一 → 降级 ③ | 同上 |
-| ③ 兜底整树重读 | 校验失败 / `invalidate` / import 结束 | 现有 `reload()` 行为 + 元数据 GC(能力 E) | 现有 `getExpandedState()` 快照 |
+| ③ 兜底整树重读 | 校验失败 / `invalidate` / import 结束 | 现有 `reload()` 行为 + 视图状态 GC(能力 E) | 现有 `getExpandedState()` 快照 |
 
 **回声事件幂等**:自己的操作先行更新内存树 → 事件到达时校验「内容已一致」
 → 跳过。彻底消除「重命名后画布被自己的广播打断」。
@@ -195,7 +192,7 @@ type BookmarkDelta =
 1. 外部重命名一个节点 → ① 局部更新,无刷新无闪跳;
 2. 外部移动 → ① 数据层移动 + refresh,展开保留;
 3. 外部批量导入(import)→ 抑制中间事件 → `invalidate` → ③;
-4. 外部删除文件夹(含 1000 后代)→ onRemoved 快照 → 元数据一次性清理 + ②;
+4. 外部删除文件夹(含 1000 后代)→ onRemoved 快照 → 视图状态一次性清理 + ②;
 5. 事件风暴(>30 条/窗口)→ ③;
 6. 事件与内存树不一致(如 SW 休眠恢复后事件陈旧)→ ③;
 7. 自己 create/rename/move/remove 的回声 → 全部幂等跳过;
@@ -205,9 +202,9 @@ type BookmarkDelta =
 
 ---
 
-## 4. 能力 D:元数据/视图状态存储
+## 4. 能力 D:视图状态存储
 
-### 4.1 存储封装 `metadata-store.ts`(通用)
+### 4.1 存储封装(通用)
 
 参照 `FaviconStore` 模式:存储抽象注入 + 内存缓存 + 防抖持久化 + flush:
 
@@ -216,23 +213,17 @@ interface StorageLike { get(key: string): Promise<unknown>; set(key: string, val
 // 默认实现包 chrome.storage.local;测试注入 fake
 ```
 
-- 键(版本化,迁移时换后缀):`linknest:meta:v1` /
-  `linknest:view-state:v1` / `linknest:settings:v1`;
-- 文档结构沿用 `types/bookmarks.ts` 已有的
-  `MetadataDocument { version, items }` + `METADATA_SCHEMA_VERSION = 1`;
+- 键(版本化,迁移时换后缀):`linknest:view-state:v1` / `linknest:settings:v1`;
 - **迁移框架**:`MIGRATIONS: Record<number, (doc) => doc>` 从读到的版本顺序
-  执行到最新;损坏 JSON → 备份到 `linknest:meta:v1.corrupt-<ts>` 后重置空
-  文档;
-- API:`get(id)` / `set(id, patch)`(部分更新合并)/ `deleteMany(ids)` /
-  `entries()` / `flush()`。
+  执行到最新;损坏 JSON → 备份到 `<key>.corrupt-<ts>` 后重置空文档;
+- API:文档级 `update` / `flush`(部分更新合并语义)。
 
-### 4.2 阶段二实际落地三种存储
+### 4.2 阶段二实际落地两种存储
 
 | 存储 | 内容 | 消费方 |
 |---|---|---|
 | `view-state:v1` | `expandedNodeIds` / `zoom` / `viewport` / `selectedNodeId` | 加载时恢复展开/视口;变更时防抖写入(缩放/平移节流 ~500ms) |
-| `settings:v1` | `theme` / `locale` / `showFavicon` / `confirmDeleteBookmark`(「不再询问」) | Toolbar 主题语言切换即存即生效 |
-| `meta:v1`(用户自定义元数据) | description/tags/appearance 等 | **阶段二只建存储与对账,不提供编辑 UI**(属性面板编辑是阶段四);ViewState 先行跑通读写链路 |
+| `settings:v1` | `theme` / `locale` / `defaultNodeVariant` / `showFavicon` / `confirmDeleteBookmark`(「不再询问」) | Toolbar 主题语言切换即存即生效 |
 
 **注意**:`expandedNodeIds` 是视图状态不是书签副本,不违反架构约束;
 mock 模式降级为 localStorage(与 mock 书签同模式,键带 `mock-` 前缀),
@@ -242,9 +233,8 @@ mock 模式降级为 localStorage(与 mock 书签同模式,键带 `mock-` 前缀
 
 - **读**:页面打开时读一次进内存;其他标签页写入 → `chrome.storage.onChanged`
   → 更新内存缓存(展开/主题跨页同步);
-- **写**:先读最新 + 合并 + 写回(LWW 窗口尽量小);两个标签页同时改不同
-  书签的元数据可能互相覆盖 → 记录为已知限制,阶段二采用「onChanged 合并
-  + 防抖写入」缓解,真正的单一写者(SW 消息队列)列为阶段四候选;
+- **写**:先读最新 + 合并 + 写回(LWW 窗口尽量小),采用「onChanged 合并
+  + 防抖写入」缓解并发窗口;
 - **配额满**:`set` 失败 → 内存态保留 + notice 提示,不崩溃。
 
 ---
@@ -254,21 +244,18 @@ mock 模式降级为 localStorage(与 mock 书签同模式,键带 `mock-` 前缀
 ### 5.1 事件驱动清理(主路径)
 
 `onRemoved(id, { node })` → `node` 是**完整子树快照**(含全部后代)→ 扁平化
-收集所有 id → `metadata.deleteMany(ids)` + `viewState` 的
-`expandedNodeIds/selectedNodeId` 过滤。无论删除是外部还是本页发起,统一此
-入口,一次清理。
+收集所有 id → `viewState` 的 `expandedNodeIds/selectedNodeId` 过滤。
+无论删除是外部还是本页发起,统一此入口,一次清理。
 
 ### 5.2 启动/加载对账 GC(兜底路径)
 
 页面打开或整树重读后(①③ 层):
 
 1. `flattenBookmarks(roots)` → 现有 id 集合;
-2. `metadata.entries()` 遍历 → 不在集合中的 id → 批量删除(孤儿:页面未打开
-   期间被外部删除的节点);
-3. `expandedNodeIds` 同理过滤。
+2. `expandedNodeIds` / `selectedNodeId` 不在集合中的 id → 过滤(幽灵:页面
+   未打开期间被外部删除的节点)。
 
-对账时机:首次加载 + 每次 ③ 兜底重读。元数据稀疏(仅用户自定义过的节点),
-遍历开销可忽略。
+对账时机:首次加载 + 每次 ③ 兜底重读,遍历开销可忽略。
 
 ### 5.3 场景清单
 
@@ -277,7 +264,7 @@ mock 模式降级为 localStorage(与 mock 书签同模式,键带 `mock-` 前缀
 3. 删除根目录(子树 1000 节点)→ 快照一次性清理;
 4. import 替换整树 → 大量 onRemoved 逐条清理 + import 结束 GC;
 5. storage 清理失败 → 下次对账重试,幂等;
-6. 书签树全空 → GC 清空全部元数据。
+6. 书签树全空 → GC 清空全部视图状态。
 
 ---
 
@@ -302,7 +289,7 @@ mock 模式降级为 localStorage(与 mock 书签同模式,键带 `mock-` 前缀
   → 自身回声事件 → 增量链路幂等跳过
   → 失败 → notice + (必要时)重读回滚
 外部事件 → 增量链路 ①/②/③ → 画布+侧栏+统计
-onRemoved → 元数据/视图状态清理(统一入口)
+onRemoved → 视图状态清理(统一入口)
 加载/重读后 → GC 对账
 ```
 
@@ -320,10 +307,10 @@ localStorage 持久化),保证 demo 环境与扩展环境行为一致;所有单�
 ## 8. 测试与验收
 
 - **单测**:create/remove 服务层(校验、祖先过滤、not-found 容错)、delta
-  解析与合并(7 类事件、合并规则、风暴降级)、三层响应幂等、metadata store
+  解析与合并(7 类事件、合并规则、风暴降级)、三层响应幂等、文档存储
   (读写/部分更新/迁移/损坏重置)、GC 对账、view-state 幽灵 id 过滤;
 - **e2e**:`verify` 脚本新增断言——新建书签/文件夹 → 画布出现新节点并
-  选中、删除 → 画布移除 + 元数据清理、外部事件注入 → 局部更新不整页
+  选中、删除 → 画布移除、外部事件注入 → 局部更新不整页
   刷新、刷新后展开/主题恢复;
 - **手动清单**:Chrome 真实书签管理器外部删改 → 编辑器增量响应;多标签页
   双开主题同步;大文件夹删除确认文案。
@@ -331,7 +318,7 @@ localStorage 持久化),保证 demo 环境与扩展环境行为一致;所有单�
 ## 9. 与阶段三/四的边界
 
 - **阶段二不做**:画布内联编辑(双击空白建节点、Tab/Enter 建同级)——ME
-  `before` 钩子开放 addChild/insertSibling 属阶段三;属性面板编辑元数据
-  (颜色/标签/备注)属阶段四(存储层本期先就位);
-- **阶段二遗留风险**转交:R4 撤销冲突(命令栈时再收口)、多标签页 LWW
-  (候选:SW 单一写者)、大数据量 refresh 性能(③ 路径仍全量,阶段六压测)。
+  `before` 钩子开放 addChild/insertSibling 属阶段三;标题/URL 编辑与
+  显示模式属阶段四;
+- **阶段二遗留风险**转交:R4 撤销冲突(命令栈时再收口)、大数据量 refresh
+  性能(③ 路径仍全量,阶段六压测)。

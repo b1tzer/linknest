@@ -1,6 +1,28 @@
-import type { ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useI18n } from '../../hooks/use-i18n'
 import { useEditorStore } from '../../stores/editor-store'
+import type { MessageKey } from '../../i18n/messages'
+import { validateBookmarkUrl } from '../../features/bookmarks/bookmark-service'
+import type { DisplayMode } from '../../adapters/node-templates'
+
+/**
+ * 属性面板：标题 / URL 就地编辑（写回浏览器书签）+ 全局显示模式切换
+ * （compact 精简不显示 URL / detail 详细显示 URL）。
+ *
+ * 编辑态规范：单击字段进入编辑，失焦或 Enter 提交、Esc 取消；
+ * 失败回显原值（notice 由编排层弹出）。虚拟根保持只读说明卡片。
+ */
+
+export interface InspectorProps {
+  /** 标题提交（chrome.bookmarks.update）；失败返回 false（面板回显原值）。 */
+  onUpdateTitle: (id: string, title: string) => Promise<boolean>
+  /** URL 提交；失败返回 false。 */
+  onUpdateUrl: (id: string, url: string) => Promise<boolean>
+  /** 当前全局显示模式（settings.defaultNodeVariant）。 */
+  displayMode: DisplayMode
+  /** 切换全局显示模式（settings 持久化 + 画布重建，EditorPage 编排）。 */
+  onSetDisplayMode: (mode: DisplayMode) => void
+}
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -8,12 +30,157 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
       <div className="text-[10px] font-medium uppercase tracking-wide text-slate-400 dark:text-slate-500">
         {label}
       </div>
-      <div className="mt-0.5 break-all text-xs text-slate-700 dark:text-slate-200">{children}</div>
+      <div className="mt-0.5 text-xs text-slate-700 dark:text-slate-200">{children}</div>
     </div>
   )
 }
 
-export function Inspector() {
+/** 单击进入编辑的文本字段（失焦/Enter 提交、Esc 取消；失败回显原值）。 */
+function EditableText({
+  initial,
+  placeholder,
+  validate,
+  onSubmit,
+}: {
+  initial: string
+  placeholder?: string
+  /** 本地校验：返回错误文案 key，合法返回 null。 */
+  validate?: (value: string) => MessageKey | null
+  onSubmit: (value: string) => Promise<boolean>
+}) {
+  const t = useI18n()
+  const [editing, setEditing] = useState(false)
+  const [value, setValue] = useState(initial)
+  const [error, setError] = useState<MessageKey | null>(null)
+  const [busy, setBusy] = useState(false)
+  const inputRef = useRef<HTMLInputElement | null>(null)
+
+  useEffect(() => {
+    if (editing) inputRef.current?.focus()
+  }, [editing])
+
+  if (!editing) {
+    return (
+      <button
+        type="button"
+        title={`${t('inspector.field.title')} · ${initial}`}
+        onClick={() => {
+          setValue(initial)
+          setError(null)
+          setEditing(true)
+        }}
+        className="w-full cursor-text break-all rounded-md px-1 py-0.5 text-left hover:bg-slate-100 dark:hover:bg-slate-700/60"
+      >
+        {initial || <span className="text-slate-400 dark:text-slate-500">{placeholder}</span>}
+      </button>
+    )
+  }
+
+  const finish = (commit: boolean) => {
+    if (!commit) {
+      setEditing(false)
+      setError(null)
+      return
+    }
+    const next = value.trim()
+    if (next === initial || next === '') {
+      setEditing(false)
+      setError(null)
+      return
+    }
+    const invalid = validate?.(next) ?? null
+    if (invalid) {
+      setError(invalid)
+      return
+    }
+    setBusy(true)
+    void onSubmit(next).then((ok) => {
+      setBusy(false)
+      if (ok) {
+        setValue(next)
+        setError(null)
+        setEditing(false)
+      } else {
+        // 提交失败：回显原值（notice 由编排层弹出）。
+        setValue(initial)
+        setError(null)
+        setEditing(false)
+      }
+    })
+  }
+
+  return (
+    <div>
+      <div className="flex items-center gap-1">
+        <input
+          ref={inputRef}
+          value={value}
+          disabled={busy}
+          placeholder={placeholder}
+          onChange={(e) => setValue(e.target.value)}
+          onBlur={() => finish(true)}
+          onKeyDown={(e) => {
+            e.stopPropagation()
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              finish(true)
+            } else if (e.key === 'Escape') {
+              e.preventDefault()
+              finish(false)
+            }
+          }}
+          className="min-w-0 flex-1 rounded-md border border-indigo-300 bg-white px-1.5 py-0.5 text-xs outline-none dark:border-indigo-700 dark:bg-slate-900"
+        />
+      </div>
+      {error && <p className="mt-0.5 text-[10px] text-red-500">{t(error)}</p>}
+    </div>
+  )
+}
+
+/** URL 校验错误映射（复用能力 A 文案）。 */
+function validateUrl(value: string): MessageKey | null {
+  const result = validateBookmarkUrl(value)
+  if (result === 'invalid') return 'create.error.urlInvalid'
+  if (result === 'protocol') return 'create.error.urlProtocol'
+  return null
+}
+
+/** 全局显示模式：精简（不显示 URL）/ 详细（显示 URL）。 */
+function DisplayModeField({
+  mode,
+  onChange,
+}: {
+  mode: DisplayMode
+  onChange: (mode: DisplayMode) => void
+}) {
+  const t = useI18n()
+  const button = (value: DisplayMode, label: string) => (
+    <button
+      type="button"
+      onClick={() => onChange(value)}
+      className={`rounded-md border px-2 py-1 text-[11px] ${
+        mode === value
+          ? 'border-indigo-400 bg-indigo-50 text-indigo-700 dark:border-indigo-500 dark:bg-indigo-500/20 dark:text-indigo-200'
+          : 'border-slate-200 text-slate-500 hover:border-slate-300 dark:border-slate-700 dark:text-slate-400'
+      }`}
+    >
+      {label}
+    </button>
+  )
+  return (
+    <div className="flex flex-wrap gap-1">
+      {button('detail', t('inspector.mode.detail'))}
+      {button('compact', t('inspector.mode.compact'))}
+    </div>
+  )
+}
+
+export function Inspector({
+  onUpdateTitle,
+  onUpdateUrl,
+  displayMode,
+  onSetDisplayMode,
+}: InspectorProps) {
   const t = useI18n()
   const selected = useEditorStore((s) => s.selectedNode)
 
@@ -39,7 +206,8 @@ export function Inspector() {
         {t('inspector.title')}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
+      {/* key=选中 id：切换节点时重置所有本地编辑态（失焦已先提交，不丢输入）。 */}
+      <div key={selected.id} className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
         {/* 类型徽标 */}
         <div className="flex items-center gap-2 pb-1.5">
           <span
@@ -75,21 +243,30 @@ export function Inspector() {
           </span>
         </div>
 
-        <Field label={t('inspector.field.title')}>{selected.title}</Field>
+        {/* 标题：书签/文件夹可编辑（虚拟根不可编辑） */}
+        {isRoot ? (
+          <Field label={t('inspector.field.title')}>{selected.title}</Field>
+        ) : (
+          <Field label={t('inspector.field.title')}>
+            <EditableText
+              initial={selected.title}
+              onSubmit={(value) => onUpdateTitle(selected.id, value)}
+            />
+          </Field>
+        )}
 
-        {!isFolder && !isRoot && selected.url && (
+        {/* URL：仅书签 */}
+        {!isFolder && !isRoot && (
           <Field label={t('inspector.field.url')}>
-            <a
-              href={selected.url}
-              target="_blank"
-              rel="noreferrer"
-              className="text-indigo-600 underline decoration-indigo-300 hover:text-indigo-500 dark:text-indigo-400"
-            >
-              {selected.url}
-              <svg viewBox="0 0 24 24" className="ml-1 inline h-3 w-3" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                <path d="M7 17 17 7M9 7h8v8" />
-              </svg>
-            </a>
+            {selected.url ? (
+              <EditableText
+                initial={selected.url}
+                validate={validateUrl}
+                onSubmit={(value) => onUpdateUrl(selected.id, value)}
+              />
+            ) : (
+              <span className="text-slate-400 dark:text-slate-500">—</span>
+            )}
           </Field>
         )}
 
@@ -106,13 +283,14 @@ export function Inspector() {
           </Field>
         )}
 
-        {isRoot ? (
+        {/* 全局显示模式（所有节点生效，settings 持久化）。 */}
+        <Field label={t('inspector.field.mode')}>
+          <DisplayModeField mode={displayMode} onChange={onSetDisplayMode} />
+        </Field>
+
+        {isRoot && (
           <div className="mt-2 rounded-md border border-dashed border-violet-200 bg-violet-50/60 px-2.5 py-2 text-[11px] leading-relaxed text-violet-500 dark:border-violet-800 dark:bg-violet-900/20 dark:text-violet-300">
             {t('inspector.rootHint')}
-          </div>
-        ) : (
-          <div className="mt-2 rounded-md border border-dashed border-slate-200 bg-slate-50/60 px-2.5 py-2 text-[11px] leading-relaxed text-slate-400 dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-500">
-            {t('inspector.readonly')}
           </div>
         )}
       </div>

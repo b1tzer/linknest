@@ -5,80 +5,122 @@ import {
   buildFolderNodeHtml,
   buildRootNodeHtml,
   escapeHtml,
+  resolveDisplayMode,
   urlDisplayText,
 } from './node-templates'
 
 describe('escapeHtml', () => {
-  it('转义所有 HTML 特殊字符（防注入）', () => {
-    expect(escapeHtml('<img src=x onerror=alert(1)>')).toBe(
-      '&lt;img src=x onerror=alert(1)&gt;',
+  it('转义标题/URL 中的 HTML 特殊字符', () => {
+    expect(escapeHtml('<script>alert("x")</script>')).toBe(
+      '&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;',
     )
-    expect(escapeHtml(`a"b'c&d`)).toBe('a&quot;b&#39;c&amp;d')
-  })
-})
-
-describe('buildFolderNodeHtml', () => {
-  it('包含文件夹图标、转义后的标题与计数角标', () => {
-    const html = buildFolderNodeHtml({ title: '开发 <工具>', childBookmarkCount: 12 })
-    expect(html).toContain('ln-node-folder')
-    expect(html).toContain('开发 &lt;工具&gt;')
-    expect(html).toContain('ln-node-badge')
-    expect(html).toContain('12')
-  })
-
-  it('空文件夹不渲染角标', () => {
-    const html = buildFolderNodeHtml({ title: '空', childBookmarkCount: 0 })
-    expect(html).not.toContain('ln-node-badge')
+    expect(escapeHtml("it's & <that>")).toBe('it&#39;s &amp; &lt;that&gt;')
   })
 })
 
 describe('buildRootNodeHtml', () => {
-  it('只渲染 "/" 标题（不渲染图标与角标）', () => {
+  it('只渲染 "/"（无图标与角标）', () => {
     const html = buildRootNodeHtml({ title: '/' })
     expect(html).toContain('ln-node-root')
     expect(html).toContain('/')
-    expect(html).not.toContain('ln-node-icon-root')
+    expect(html).not.toContain('ln-node-icon')
     expect(html).not.toContain('ln-node-badge')
+  })
+
+  it('标题转义', () => {
+    expect(buildRootNodeHtml({ title: '<b>' })).toContain('&lt;b&gt;')
   })
 })
 
-describe('buildBookmarkNodeHtml', () => {
-  it('注入 favicon 候选链数据属性（错误链兜底与后台填充用）', () => {
-    const html = buildBookmarkNodeHtml({
-      title: 'GitHub',
-      url: 'https://github.com',
+describe('buildFolderNodeHtml（detail / compact 两模式）', () => {
+  it('detail：图标 + 标题 + 计数角标；count=0 无角标', () => {
+    const html = buildFolderNodeHtml({ title: '开发', childBookmarkCount: 5, mode: 'detail' })
+    expect(html).toContain('ln-node-folder')
+    expect(html).toContain('开发')
+    expect(html).toContain('ln-node-badge')
+    expect(html).toContain('>5</span>')
+    expect(html).not.toContain('ln-node-compact')
+
+    const zero = buildFolderNodeHtml({ title: '空', childBookmarkCount: 0, mode: 'detail' })
+    expect(zero).not.toContain('ln-node-badge')
+  })
+
+  it('compact：图标 + 标题，无角标', () => {
+    const html = buildFolderNodeHtml({ title: '开发', childBookmarkCount: 5, mode: 'compact' })
+    expect(html).toContain('ln-node-compact')
+    expect(html).toContain('开发')
+    expect(html).not.toContain('ln-node-badge')
+  })
+
+  it('默认（未传 mode）回落 detail；标题转义', () => {
+    expect(buildFolderNodeHtml({ title: '开发', childBookmarkCount: 0 })).not.toContain(
+      'ln-node-compact',
+    )
+    expect(buildFolderNodeHtml({ title: '<i>', childBookmarkCount: 0 })).toContain('&lt;i&gt;')
+  })
+})
+
+describe('buildBookmarkNodeHtml（detail / compact 两模式）', () => {
+  const base = {
+    title: 'GitHub',
+    url: 'https://github.com/org/repo',
+    urlDisplay: 'github.com/org/repo',
+  }
+
+  it('detail：favicon + 标题 + URL 行', () => {
+    const html = buildBookmarkNodeHtml({ ...base, mode: 'detail' })
+    expect(html).toContain('ln-node-bookmark')
+    expect(html).toContain('GitHub')
+    expect(html).toContain('github.com/org/repo')
+    expect(html).toContain('ln-node-url')
+    expect(html).not.toContain('ln-node-compact')
+  })
+
+  it('compact：favicon + 标题，无 URL 行', () => {
+    const html = buildBookmarkNodeHtml({ ...base, mode: 'compact' })
+    expect(html).toContain('ln-node-compact')
+    expect(html).toContain('GitHub')
+    expect(html).not.toContain('ln-node-url')
+  })
+
+  it('无 favicon 解析结果时使用默认图标；有结果时带候选链属性', () => {
+    const plain = buildBookmarkNodeHtml({ title: 'X', mode: 'detail' })
+    expect(plain).toContain(DEFAULT_BOOKMARK_ICON.split(',')[0])
+    expect(plain).not.toContain('data-favicon-host')
+
+    const withFavicon = buildBookmarkNodeHtml({
+      title: 'X',
+      mode: 'detail',
       favicon: {
-        src: 'chrome://favicon/size/32@2x/https://github.com',
-        host: 'github.com',
-        candidates: ['chrome://favicon/size/32@2x/https://github.com', 'https://s2/x'],
+        src: 'chrome://favicon',
+        host: 'x.com',
+        candidates: ['chrome://favicon', 'https://s2/x.com'],
       },
     })
-    expect(html).toContain('data-favicon-host="github.com"')
-    expect(html).toContain('data-favicon-step="0"')
-    expect(html).toContain('data-favicon-candidates="[&quot;chrome://favicon/size/32@2x/https://github.com&quot;,&quot;https://s2/x&quot;]"')
+    expect(withFavicon).toContain('data-favicon-host="x.com"')
+    expect(withFavicon).toContain('data-favicon-step="0"')
+    expect(withFavicon).toContain('data-favicon-candidates="[')
   })
 
-  it('包含 favicon 与默认图标兜底、标题与 URL 展示行', () => {
+  it('标题/URL 转义', () => {
     const html = buildBookmarkNodeHtml({
-      title: 'GitHub',
-      url: 'https://github.com',
-      urlDisplay: 'github.com',
+      title: '<b>',
+      url: 'https://x.com/<script>',
+      urlDisplay: 'x.com/<script>',
+      mode: 'detail',
     })
-    expect(html).toContain('ln-node-bookmark')
-    expect(html).toContain('ln-favicon')
-    expect(html).toContain(DEFAULT_BOOKMARK_ICON)
-    expect(html).toContain('github.com')
-  })
-
-  it('自定义图标优先于默认图标', () => {
-    const html = buildBookmarkNodeHtml({ title: 'X', iconUrl: 'https://x/favicon.ico' })
-    expect(html).toContain('https://x/favicon.ico')
-  })
-
-  it('标题中的 HTML 被转义', () => {
-    const html = buildBookmarkNodeHtml({ title: '<script>alert(1)</script>' })
+    expect(html).toContain('&lt;b&gt;')
+    expect(html).toContain('x.com/&lt;script&gt;')
     expect(html).not.toContain('<script>')
-    expect(html).toContain('&lt;script&gt;')
+  })
+})
+
+describe('resolveDisplayMode', () => {
+  it('compact → compact；其余（detail/未知/undefined）→ detail', () => {
+    expect(resolveDisplayMode('compact')).toBe('compact')
+    expect(resolveDisplayMode('detail')).toBe('detail')
+    expect(resolveDisplayMode('card')).toBe('detail')
+    expect(resolveDisplayMode(undefined)).toBe('detail')
   })
 })
 

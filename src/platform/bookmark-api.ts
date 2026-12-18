@@ -51,8 +51,11 @@ export interface BrowserBookmarkApi {
   /** 读取整棵书签树（多个根节点数组）。 */
   getTree(): Promise<BookmarkNode[]>
 
-  /** 更新书签/文件夹属性（阶段一仅标题改名；失败时 reject）。 */
-  update(id: string, changes: { title?: string }): Promise<BookmarkNode>
+  /**
+   * 更新书签/文件夹属性（标题 / 书签 URL；失败时 reject）。
+   * 阶段四起支持 url（能力 K：属性面板 URL 编辑）。
+   */
+  update(id: string, changes: { title?: string; url?: string }): Promise<BookmarkNode>
 
   /**
    * 移动书签/文件夹到指定父节点的指定下标。

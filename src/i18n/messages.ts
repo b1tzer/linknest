@@ -27,6 +27,8 @@ const zhCN = {
   'sidebar.item.bookmark': '书签',
   'sidebar.item.folder': '文件夹',
   'sidebar.focus': '在画布中定位',
+  'sidebar.selectedCount': '已选 {count} 项',
+  'sidebar.bookmarks': '书签',
 
   // 属性面板
   'inspector.title': '属性',
@@ -42,7 +44,11 @@ const zhCN = {
   'inspector.openUrl': '打开网址',
   'inspector.rootHint':
     '画布虚拟根节点（"/"），不代表浏览器书签；所有书签根目录都挂在它下面，不可编辑、不可删除。',
-  'inspector.readonly': '阶段四将支持在此编辑名称、URL、颜色、图标、标签与备注。',
+  'inspector.field.mode': '显示模式',
+  'inspector.mode.detail': '详细',
+  'inspector.mode.compact': '精简',
+  'inspector.saveFailed': '保存失败',
+  'inspector.nodeChanged': '项目已变更',
 
   // 拖拽约束
   'drop.bookmarkNoChildren': '书签不能包含子节点，只能拖入文件夹',
@@ -63,13 +69,30 @@ const zhCN = {
   'create.failed': '创建失败',
   'create.inlineDefault': '新建文件夹',
 
-  // 右键菜单（能力 A / B；落点语义不写入文案，由菜单项区分）
+  // 右键菜单（能力 A / B / L；落点语义不写入文案，由菜单项区分）
   'menu.newBookmark': '新建书签',
   'menu.newFolder': '新建文件夹',
   'menu.newSubFolder': '新建子文件夹',
   'menu.newSiblingFolder': '新建同级文件夹',
+  'menu.newBookmarkInFolder': '新建书签（在文件夹中）',
+  'menu.newBookmarkTop': '新建书签（顶层）',
+  'menu.newFolderTop': '新建文件夹（顶层）',
   'menu.rename': '重命名',
   'menu.delete': '删除',
+  'menu.deleteMulti': '删除 {count} 项',
+  'menu.open': '打开（新标签页）',
+  'menu.openWindow': '在新窗口中打开',
+  'menu.openAll': '打开全部',
+  'menu.copyUrl': '复制链接',
+  'menu.copyTitle': '复制标题',
+  'menu.sortByName': '按名称排序',
+  'menu.copiedUrl': '已复制链接',
+  'menu.copiedTitle': '已复制标题',
+  'menu.openFailed': '打开失败',
+  'menu.copyFailed': '复制失败',
+  'menu.sorted': '已按名称排序',
+  'menu.openedTabs': '已在后台打开 {count} 个标签页',
+  'menu.tabsLimit': '一次最多打开 10 个标签页',
 
   // 删除确认（能力 B）
   'delete.confirmBookmark': '删除书签 “{name}”？',
@@ -121,6 +144,7 @@ const zhCN = {
   'error.moveFailed': '移动失败（浏览器操作未成功），画布已还原',
   'error.moveMixed': '包含同级重排与跨文件夹移动的混合选择暂不支持，请分开拖动',
   'error.movePartial': '移动未完全完成，画布已还原为浏览器当前状态',
+  'error.moveDescendant': '不能移动到自身或其后代中',
 
   // 存储（能力 D）
   'storage.quota': '存储空间不足，部分设置可能不会保留',
@@ -151,6 +175,8 @@ const en: Record<MessageKey, string> = {
   'sidebar.item.bookmark': 'bookmark',
   'sidebar.item.folder': 'folder',
   'sidebar.focus': 'Locate on canvas',
+  'sidebar.selectedCount': '{count} selected',
+  'sidebar.bookmarks': 'bookmarks',
 
   'inspector.title': 'Properties',
   'inspector.empty': 'Select a node to inspect',
@@ -165,8 +191,11 @@ const en: Record<MessageKey, string> = {
   'inspector.openUrl': 'Open URL',
   'inspector.rootHint':
     'Canvas virtual root ("/") — it is not a browser bookmark. All bookmark roots hang under it. It cannot be edited or deleted.',
-  'inspector.readonly':
-    'Phase 4 will support editing title, URL, color, icon, tags and notes here.',
+  'inspector.field.mode': 'Display mode',
+  'inspector.mode.detail': 'Detailed',
+  'inspector.mode.compact': 'Compact',
+  'inspector.saveFailed': 'Save failed',
+  'inspector.nodeChanged': 'Item has changed',
 
   'drop.bookmarkNoChildren': 'Bookmarks cannot contain children — drop into a folder instead',
 
@@ -189,8 +218,25 @@ const en: Record<MessageKey, string> = {
   'menu.newFolder': 'New folder',
   'menu.newSubFolder': 'New subfolder',
   'menu.newSiblingFolder': 'New sibling folder',
+  'menu.newBookmarkInFolder': 'New bookmark in folder',
+  'menu.newBookmarkTop': 'New bookmark (top level)',
+  'menu.newFolderTop': 'New folder (top level)',
   'menu.rename': 'Rename',
   'menu.delete': 'Delete',
+  'menu.deleteMulti': 'Delete {count} items',
+  'menu.open': 'Open in new tab',
+  'menu.openWindow': 'Open in new window',
+  'menu.openAll': 'Open all',
+  'menu.copyUrl': 'Copy link',
+  'menu.copyTitle': 'Copy title',
+  'menu.sortByName': 'Sort by name',
+  'menu.copiedUrl': 'Link copied',
+  'menu.copiedTitle': 'Title copied',
+  'menu.openFailed': 'Open failed',
+  'menu.copyFailed': 'Copy failed',
+  'menu.sorted': 'Sorted by name',
+  'menu.openedTabs': 'Opened {count} tabs',
+  'menu.tabsLimit': 'At most 10 tabs can be opened at once',
 
   'delete.confirmBookmark': 'Delete bookmark "{name}"?',
   'delete.confirmFolder': 'Delete folder "{name}"? {bookmarks} bookmark(s) and {folders} folder(s) will be deleted',
@@ -239,6 +285,7 @@ const en: Record<MessageKey, string> = {
   'error.moveFailed': 'Move failed (browser operation failed), canvas restored',
   'error.moveMixed': 'Mixed selection (reorder + cross-folder move) is not supported yet — please drag them separately',
   'error.movePartial': 'Move did not complete — canvas restored to the browser\'s current state',
+  'error.moveDescendant': 'Cannot move into itself or its descendants',
 
   'storage.quota': 'Storage quota exceeded — some settings may not be saved',
 

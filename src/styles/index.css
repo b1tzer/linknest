@@ -220,6 +220,13 @@ body {
   object-fit: contain;
 }
 
+/* ------------------------------------------------------------------ */
+/* 显示模式（compact 精简：单行小图标 + 标题，无 URL 行/角标）。          */
+/* ------------------------------------------------------------------ */
+.ln-node-compact {
+  gap: 5px;
+}
+
 /* 普通（非主分支）文件夹节点：轻量底色，区分于书签节点。 */
 .ln-map .me-tpc:has(.ln-node-folder) {
   background-color: color-mix(in srgb, var(--color, #334155) 6%, transparent);

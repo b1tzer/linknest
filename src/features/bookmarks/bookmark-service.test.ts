@@ -113,6 +113,96 @@ describe('bookmark-service（重命名同步浏览器书签）', () => {
   })
 })
 
+describe('bookmark-service（updateBookmark：能力 K 标题 / URL 编辑）', () => {
+  it('标题更新：trim 后写入 chrome.bookmarks.update', async () => {
+    const update = vi.fn(async (id: string, changes: { title?: string; url?: string }) => ({
+      id,
+      ...changes,
+    }))
+    vi.stubGlobal('chrome', { bookmarks: { getTree: vi.fn(), update } })
+    const { updateBookmark } = await import('./bookmark-service')
+    await updateBookmark('bm-1', { title: '  新标题  ' })
+    expect(update).toHaveBeenCalledWith('bm-1', { title: '新标题' })
+  })
+
+  it('URL 更新：协议白名单校验（复用能力 A）', async () => {
+    const update = vi.fn(async (id: string, changes: { title?: string; url?: string }) => ({
+      id,
+      ...changes,
+    }))
+    vi.stubGlobal('chrome', { bookmarks: { getTree: vi.fn(), update } })
+    const { updateBookmark, validateBookmarkUrl } = await import('./bookmark-service')
+
+    await updateBookmark('bm-1', { url: '  https://example.com/x  ' })
+    expect(update).toHaveBeenCalledWith('bm-1', { url: 'https://example.com/x' })
+
+    await expect(updateBookmark('bm-1', { url: 'not a url' })).rejects.toThrow('Invalid bookmark URL')
+    await expect(updateBookmark('bm-1', { url: 'ftp://x' })).resolves.toBeDefined() // ftp 在白名单。
+    await expect(updateBookmark('bm-1', { url: 'ws://x' })).rejects.toThrow('Invalid bookmark URL')
+    expect(validateBookmarkUrl('  ')).toBe('invalid')
+  })
+
+  it('空 URL / 空标题 / 空 patch：拒绝', async () => {
+    const update = vi.fn()
+    vi.stubGlobal('chrome', { bookmarks: { getTree: vi.fn(), update } })
+    const { updateBookmark } = await import('./bookmark-service')
+    await expect(updateBookmark('bm-1', { url: '   ' })).rejects.toThrow('must not be empty')
+    await expect(updateBookmark('bm-1', { title: '  ' })).rejects.toThrow('must not be empty')
+    await expect(updateBookmark('bm-1', {})).rejects.toThrow('Nothing to update')
+    expect(update).not.toHaveBeenCalled()
+  })
+
+  it('mock 环境：URL 更新生效并派发 onChanged', async () => {
+    const { updateBookmark, loadBookmarkTree } = await import('./bookmark-service')
+    const { getMockBookmarkApi } = await import('../../platform/browser')
+    const api = getMockBookmarkApi()
+    const changed = vi.fn()
+    api?.onChanged.addListener(changed)
+
+    await updateBookmark('bm-github', { url: 'https://github.com/new' })
+    expect(changed).toHaveBeenCalledWith('bm-github', { url: 'https://github.com/new' })
+    const roots = await loadBookmarkTree()
+    expect(roots[0].children?.[0].children?.find((n) => n.id === 'bm-github')?.url).toBe(
+      'https://github.com/new',
+    )
+  })
+
+  it('不存在的 ID：reject（面板回显原值 + notice）', async () => {
+    const { updateBookmark } = await import('./bookmark-service')
+    await expect(updateBookmark('nope', { title: 'x' })).rejects.toThrow('No bookmark node')
+  })
+})
+
+describe('bookmark-service（sortChildrenByName：能力 L 按名称排序）', () => {
+  it('locale 感知排序（数字自然序 + 大小写不敏感）', async () => {
+    const { sortChildrenByName } = await import('./bookmark-service')
+    const en: BookmarkNode[] = [
+      { id: 'b10', title: 'item 10' },
+      { id: 'b2', title: 'item 2' },
+      { id: 'ba', title: 'apple' },
+      { id: 'bB', title: 'Banana' },
+    ]
+    expect(sortChildrenByName(en, 'en')).toEqual(['ba', 'bB', 'b2', 'b10'])
+
+    const zh: BookmarkNode[] = [
+      { id: 'a', title: '苹果' },
+      { id: 'b', title: '香蕉' },
+      { id: 'c', title: '橙子' },
+    ]
+    expect(sortChildrenByName(zh, 'zh')).toEqual(['c', 'a', 'b'])
+  })
+
+  it('输入不变性：不修改原数组', async () => {
+    const { sortChildrenByName } = await import('./bookmark-service')
+    const children: BookmarkNode[] = [
+      { id: 'z', title: 'z' },
+      { id: 'a', title: 'a' },
+    ]
+    sortChildrenByName(children)
+    expect(children.map((c) => c.id)).toEqual(['z', 'a'])
+  })
+})
+
 describe('bookmark-service（拖拽移动同步浏览器书签）', () => {
   async function loadTree(): Promise<ReturnType<typeof import('./bookmark-service').loadBookmarkTree>> {
     const { loadBookmarkTree } = await import('./bookmark-service')

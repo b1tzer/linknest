@@ -7,6 +7,36 @@
 
 ## [未发布]
 
+### 新增（阶段四：显示模式与右键菜单体系）
+
+- **能力 J 显示模式**：`detail`（详细：图标 + 标题 + URL 行 / 计数角标）
+  与 `compact`（精简：图标 + 标题）两种渲染形态，全局设置
+  （`settings.defaultNodeVariant`，持久化、多标签页同步，面板切换）；
+  根节点（"/"）两种模式渲染一致；解析纯函数 `resolveDisplayMode`
+- **能力 K 属性编辑面板**：标题 / URL 就地编辑（`updateBookmark` 扩展
+  `{title?, url?}`，URL 复用能力 A 协议白名单校验，favicon 按新 URL 重走
+  缓存，失败回显原值 + notice「保存失败」/「项目已变更」+ 整树重读）；
+  编辑态单击进入、失焦/Enter 提交、Esc 取消；面板附全局显示模式切换；
+  虚拟根保持只读说明卡片
+- **能力 L 右键菜单体系**：一个 `ContextMenu` 组件、两类宿主（画布节点 +
+  侧栏行/空白），`resolveContextMenuItems` 决策表纯函数（6 种上下文 ×
+  选择范围动态出项）；打开（新标签页）/ 新窗口打开 / 复制链接 / 复制标题 /
+  打开全部（去重 + 上限 10 提示）/ 按名称排序（`sortChildrenByName` locale
+  排序 → 批量 `moveBookmarks` 复用同父重排语义）/ 重命名 F2 / 删除；
+  打开类动作走 `chrome.tabs.create` / `chrome.windows.create`（无需新增权限，
+  非扩展环境降级 `window.open`）；键盘导航 ↑/↓/Enter/Esc、默认项加粗、
+  危险操作置底红色、快捷键右对齐；画布空白右键保持平移
+- **能力 M 侧栏多选与拖拽**：Ctrl/Cmd+单击切换、Shift+单击同级范围、
+  普通单击单选、Esc 清除（`applySidebarClick` 状态机纯函数）；`selectionIds`
+  与画布主选中并存互不干扰，removed delta 自动清理集合成员；头部「已选 n 项」、
+  行 hover 显示子树书签数；Delete 键作用于集合；拖拽落点三态计算纯函数
+  `resolveSidebarDrop`（上 1/3 before / 下 1/3 after / 中间 in，仅文件夹；
+  祖先过滤、自身/后代拒绝、集合按最终顺序生成 specs）→ 复用 `moveBookmarks`
+  与 H4 先行更新链路；拖拽中落点指示线 + 目标行高亮 + 边缘 30px 自动滚动
+- e2e 新增断言：右键打开真实 tab（popup 捕获）、复制链接剪贴板断言、
+  按名称排序 getTree 顺序验证、显示模式切换与持久化刷新保留、
+  侧栏多选批量删除、侧栏拖拽三方一致
+
 ### 修复
 
 - 真实 Chrome 删除非空文件夹失败：`chrome.bookmarks.remove` 仅支持书签与
@@ -67,7 +97,7 @@
   `No bookmark node` 容错、托管节点 reject）；右键菜单 / `Delete` 键入口；
   `ConfirmDialog` 分级确认——单书签轻量（可勾选「不再询问」持久化到 settings）、
   文件夹子树统计、根目录与多选红色强确认、`Delete` 键对根目录不生效防误触；
-  删除后元数据/视图状态/选中态统一经 `onRemoved` 快照清理，状态栏记录已删数量
+  删除后视图状态/选中态统一经 `onRemoved` 快照清理，状态栏记录已删数量
 - **能力 C 增量同步**：`bookmark-events` 演进为事件解析 + 防抖窗口合并
   （同 id 合并、create→move 吸收位置、父删丢弃子树事件、事件风暴 >30 或
   import → `invalidate`）；三层响应——单事件局部更新（changed 复用重命名局部
@@ -79,19 +109,19 @@
   内存缓存 + 防抖持久化 + flush + 迁移框架 + 损坏 JSON 备份重置 +
   `chrome.storage.onChanged` 多标签页同步 + 配额满内存保留）；三种落地存储
   `linknest:view-state:v1`（展开完整快照 / 视口 / 选中，缩放平移 ~500ms 节流）、
-  `linknest:settings:v1`（主题 / 语言 / 「不再询问」，即存即生效）、
-  `linknest:meta:v1`（元数据，本期只建存储与对账）；mock 模式降级 localStorage
-- **能力 E 清理**：`onRemoved` 子树快照 → 元数据/视图状态一次性清理（统一
-  入口，无论删除来源）；首次加载 + 兜底重读后 GC 对账（孤儿元数据、
-  幽灵展开/选中 id 过滤）
+  `linknest:settings:v1`（主题 / 语言 / 「不再询问」，即存即生效）；
+  mock 模式降级 localStorage
+- **能力 E 清理**：`onRemoved` 子树快照 → 视图状态一次性清理（统一
+  入口，无论删除来源）；首次加载 + 兜底重读后 GC 对账（幽灵展开/选中
+  id 过滤）
 - mock 书签 API 补齐 `create`/`remove`（自增 `mock-` 前缀 ID、子树摘除、
   事件派发、localStorage 持久化），并暴露 `window.__lnMockBookmarks` 供
   e2e 注入外部事件
 - 测试：服务层 create/remove（校验 / 祖先过滤 / 容错）、delta 解析与合并
-  （7 类事件 / 合并规则 / 风暴降级）、增量树应用幂等、元数据存储
+  （7 类事件 / 合并规则 / 风暴降级）、增量树应用幂等、文档存储
   （读写 / 部分更新 / 迁移 / 损坏重置）、GC 对账、视图状态幽灵 id 过滤、
   跨页 onChanged 同步——共 123 项单测；`verify` 新增断言（新建 → 画布 + 选中、
-  右键删除 → 画布移除 + 元数据清理、外部事件注入 → 局部更新不整树重建、
+  右键删除 → 画布移除、外部事件注入 → 局部更新不整树重建、
   刷新后展开 / 主题恢复）
 
 ### 修复

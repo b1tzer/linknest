@@ -30,7 +30,11 @@ import {
   type LinknestNodeMeta,
 } from '../../adapters/mind-elixir-adapter'
 import type { FaviconTemplateData } from '../favicons/favicon-service'
-import { DEFAULT_BOOKMARK_ICON } from '../../adapters/node-templates'
+import {
+  DEFAULT_BOOKMARK_ICON,
+  resolveDisplayMode,
+  type DisplayMode,
+} from '../../adapters/node-templates'
 import type { BookmarkNode } from '../../types/bookmarks'
 import type { BookmarkDelta } from '../bookmarks/bookmark-events'
 import { LINKNEST_DARK_THEME, LINKNEST_LIGHT_THEME } from './theme'
@@ -182,6 +186,7 @@ export class EditorController {
   private resolveFavicon: ((url: string) => FaviconTemplateData | undefined) | undefined
   private faviconStore: { scanAndFill: (scope: ParentNode) => void } | undefined
   private renameEditor: HTMLInputElement | undefined
+  private defaultVariant: DisplayMode | undefined
 
   /** 当前缩放值。 */
   get zoom(): number {
@@ -238,15 +243,19 @@ export class EditorController {
       faviconStore?: { scanAndFill: (scope: ParentNode) => void }
       /** 重载时保留用户展开状态（外部变更刷新后不丢视图）。 */
       expandedOverride?: Record<string, boolean>
+      /** 全局显示模式（settings.defaultNodeVariant：compact / detail）。 */
+      defaultVariant?: DisplayMode
     },
   ): Promise<void> {
     this.closeRename()
     this.resolveFavicon = services?.resolveFavicon
     this.faviconStore = services?.faviconStore
+    this.defaultVariant = services?.defaultVariant
     const mind = this.requireMind()
     const data = bookmarksToMindElixirData(roots, {
       resolveFavicon: this.resolveFavicon,
       expandedOverride: services?.expandedOverride,
+      mode: this.defaultVariant,
     })
     if (!this.initialized) {
       const isFirst = !this.initPromise
@@ -347,15 +356,7 @@ export class EditorController {
     // 折叠节点不在 DOM（findEle 抛错）→ 仅数据层，刷新时自然渲染新内容。
     try {
       const el = mind.findEle(id)
-      el.innerHTML = renderLinknestNodeHtml({
-        kind: meta?.kind ?? 'bookmark',
-        title: nextTitle,
-        url: meta?.url,
-        icon: meta?.icon,
-        favicon: meta?.url ? this.resolveFavicon?.(meta.url) : undefined,
-        childBookmarkCount: meta?.kind === 'folder' ? countBookmarksInNodeObj(node) : undefined,
-        emptyRootStyle: meta?.canvasRoot && !nextTitle.trim(),
-      })
+      el.innerHTML = this.renderNodeContent(node)
       mind.linkDiv?.()
     } catch {
       // 折叠/不可见：跳过 DOM 更新。
@@ -511,16 +512,7 @@ export class EditorController {
     const mind = this.requireMind()
     const meta = node.metadata
     node.topic = title
-    el.innerHTML = renderLinknestNodeHtml({
-      kind: meta?.kind ?? 'bookmark',
-      title,
-      url: meta?.url,
-      icon: meta?.icon,
-      favicon: meta?.url ? this.resolveFavicon?.(meta.url) : undefined,
-      childBookmarkCount: meta?.kind === 'folder' ? countBookmarksInNodeObj(node) : undefined,
-      // 画布根目录标题为空（或回滚回空）时保持 "/" 根样式。
-      emptyRootStyle: meta?.canvasRoot && !title.trim(),
-    })
+    el.innerHTML = this.renderNodeContent(node)
     mind.linkDiv?.()
 
     const bookmarkId = meta?.bookmarkId
@@ -532,17 +524,50 @@ export class EditorController {
       revert: () => {
         // 浏览器同步失败：回滚画布（数据 + 节点 HTML + 连线）。
         node.topic = previousTitle
-        el.innerHTML = renderLinknestNodeHtml({
-          kind: meta?.kind ?? 'bookmark',
-          title: previousTitle,
-          url: meta?.url,
-          icon: meta?.icon,
-          favicon: meta?.url ? this.resolveFavicon?.(meta.url) : undefined,
-          childBookmarkCount: meta?.kind === 'folder' ? countBookmarksInNodeObj(node) : undefined,
-          emptyRootStyle: meta?.canvasRoot && !previousTitle.trim(),
-        })
+        el.innerHTML = this.renderNodeContent(node)
         mind.linkDiv?.()
       },
+    })
+  }
+
+  /**
+   * 切换全局显示模式（compact / detail）：更新默认值并重建全部节点 HTML。
+   * 根节点两种模式渲染一致（模板层保证）。
+   */
+  setDefaultVariant(mode: DisplayMode): void {
+    this.defaultVariant = mode
+    const mind = this.requireMind()
+    const visit = (node: NodeObj<LinknestNodeMeta>): void => {
+      try {
+        const el = mind.findEle(node.id) as HTMLElement | undefined
+        if (el) {
+          el.innerHTML = this.renderNodeContent(node)
+        }
+      } catch {
+        // 折叠/不可见：下次展开时渲染新内容。
+      }
+      node.children?.forEach(visit)
+    }
+    visit(mind.nodeData)
+    mind.linkDiv?.()
+    mind.clearHistory?.()
+  }
+
+  /**
+   * 按节点元信息渲染节点内容（显示模式随全局默认走）。
+   * 所有局部重建（重命名 / changed）统一经此入口，与初次渲染保持一致的模板逻辑。
+   */
+  private renderNodeContent(node: NodeObj<LinknestNodeMeta>): string {
+    const meta = node.metadata
+    return renderLinknestNodeHtml({
+      kind: meta?.kind ?? 'bookmark',
+      title: node.topic,
+      url: meta?.url,
+      favicon: meta?.url ? this.resolveFavicon?.(meta.url) : undefined,
+      childBookmarkCount: meta?.kind === 'folder' ? countBookmarksInNodeObj(node) : undefined,
+      mode: resolveDisplayMode(this.defaultVariant),
+      // 画布根目录标题为空（或回滚回空）时保持 "/" 根样式。
+      emptyRootStyle: meta?.canvasRoot && !node.topic.trim(),
     })
   }
 
@@ -630,6 +655,7 @@ export class EditorController {
     const data = bookmarksToMindElixirData(roots, {
       resolveFavicon: this.resolveFavicon,
       expandedOverride: this.getExpandedState(),
+      mode: this.defaultVariant,
     })
     const applied = mind.diffRefresh(data)
     // 撤销基线防御清理（allowUndo:false 下幂等安全）。

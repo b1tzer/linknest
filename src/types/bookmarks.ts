@@ -3,7 +3,6 @@
  *
  * 数据分层（与产品规格一致）：
  *  - BookmarkNode       浏览器原生书签数据（chrome.bookmarks 为唯一事实来源）
- *  - BookmarkMetadata   应用自定义元数据（chrome.storage.local）
  *  - AppSettings        应用配置（chrome.storage.local）
  *  - ViewState          视图状态（chrome.storage.local）
  *
@@ -30,43 +29,12 @@ export function bookmarkKind(node: BookmarkNode): BookmarkKind {
   return node.url === undefined ? 'folder' : 'bookmark'
 }
 
-/** 应用自定义元数据（不覆盖浏览器原生属性）。 */
-export interface BookmarkMetadata {
-  bookmarkId: string
-
-  description?: string
-  tags?: string[]
-  notes?: string
-
-  appearance?: {
-    /** 节点模板：default | card | compact | info */
-    variant?: string
-    /** 自定义颜色（CSS 颜色值）。 */
-    color?: string
-    /** 自定义图标 URL（favicon 或任意图片）。 */
-    icon?: string
-  }
-
-  customProperties?: Record<string, unknown>
-}
-
-/**
- * 元数据存储文档（带版本号，便于未来迁移）。
- * 键：书签 ID；值：BookmarkMetadata。
- */
-export interface MetadataDocument {
-  version: number
-  items: Record<string, BookmarkMetadata>
-}
-
-/** 当前元数据 schema 版本。 */
-export const METADATA_SCHEMA_VERSION = 1
-
 /** 应用配置。 */
 export interface AppSettings {
   theme: 'light' | 'dark' | 'system'
   /** 界面语言（即存即生效，多标签页同步）。 */
   locale: 'zh-CN' | 'en'
+  /** 全局显示模式：compact（精简，不显示 URL）/ detail（详细）。 */
   defaultNodeVariant: string
   showFavicon: boolean
   defaultLayout: string
@@ -81,7 +49,7 @@ export interface AppSettings {
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'system',
   locale: 'zh-CN',
-  defaultNodeVariant: 'default',
+  defaultNodeVariant: 'detail',
   showFavicon: true,
   defaultLayout: 'side',
   panelState: {

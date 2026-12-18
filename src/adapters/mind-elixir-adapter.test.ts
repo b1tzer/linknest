@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { NodeObj, Operation } from 'mind-elixir'
-import type { BookmarkNode, BookmarkMetadata } from '../types/bookmarks'
+import type { BookmarkNode } from '../types/bookmarks'
 import {
   VIRTUAL_ROOT_ID,
   bookmarksToMindElixirData,
@@ -145,15 +145,6 @@ describe('bookmarksToMindElixirData（多根节点适配）', () => {
     const other = data.nodeData.children?.[1]
     expect(other?.metadata?.kind).toBe('folder')
     expect(other?.children).toEqual([])
-  })
-
-  it('自定义颜色写入节点 style', () => {
-    const metadataById: Record<string, BookmarkMetadata> = {
-      dev: { bookmarkId: 'dev', appearance: { color: '#ff0000' } },
-    }
-    const data = bookmarksToMindElixirData(sampleTree(), { metadataById })
-    const dev = data.nodeData.children?.[0]?.children?.[1]
-    expect(dev?.style?.background).toBe('#ff0000')
   })
 })
 

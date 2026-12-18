@@ -71,7 +71,6 @@ try {
     localStorage.removeItem('linknest:mock-bookmarks:v1')
     localStorage.removeItem('mock-linknest:view-state:v1')
     localStorage.removeItem('mock-linknest:settings:v1')
-    localStorage.removeItem('mock-linknest:meta:v1')
   })
   await page.reload()
   await page.waitForFunction(
@@ -233,14 +232,7 @@ try {
   check('外部 rename → 画布局部更新', injected && partial.renamed)
   check('外部 rename → 未整树重建（无关节点 DOM 保留）', injected && partial.otherKept)
 
-  // ---- 9. 右键菜单删除（能力 B：分级确认 + 元数据清理） --------------------
-  await page.evaluate(() => {
-    // 预写一条 mock 元数据，验证删除后统一清理（能力 E）。
-    localStorage.setItem(
-      'mock-linknest:meta:v1',
-      JSON.stringify({ version: 1, items: { 'bm-hn': { bookmarkId: 'bm-hn', description: 'x' } } }),
-    )
-  })
+  // ---- 9. 右键菜单删除（能力 B：分级确认） ---------------------------------
   const delBox = await page.locator('[data-nodeid="mebm-hn"]').boundingBox()
   await page.mouse.click(delBox.x + delBox.width / 2, delBox.y + delBox.height / 2, {
     button: 'right',
@@ -248,9 +240,15 @@ try {
   await page.waitForTimeout(400)
   const menuShown = await page.evaluate(() => {
     const menu = document.querySelector('[role="menu"]')
-    return !!menu && menu.innerText.includes('新建书签') && menu.innerText.includes('新建文件夹')
+    return (
+      !!menu &&
+      menu.innerText.includes('打开（新标签页）') &&
+      menu.innerText.includes('复制链接') &&
+      menu.innerText.includes('重命名') &&
+      menu.innerText.includes('删除')
+    )
   })
-  check('右键菜单弹出（书签落点：新建书签/新建文件夹，无"在此"）', menuShown)
+  check('右键菜单弹出（单选书签：打开/复制/重命名/删除）', menuShown)
   await page.getByRole('menu').getByText('删除').click()
   await page.waitForTimeout(400)
   const confirmShown = await page.evaluate(
@@ -267,16 +265,13 @@ try {
       }
       return false
     }
-    const meta = JSON.parse(localStorage.getItem('mock-linknest:meta:v1') ?? '{"items":{}}')
     const tree = JSON.parse(localStorage.getItem('linknest:mock-bookmarks:v1') ?? '[]')
     return {
       goneFromCanvas: !document.body.innerText.includes('HN 外部改名'),
-      metaCleaned: !meta.items['bm-hn'],
       inStorage: !findTitle(tree, 'Hacker News'),
     }
   })
   check('删除 → 画布移除节点', deleted.goneFromCanvas)
-  check('删除 → 元数据统一清理（能力 E）', deleted.metaCleaned)
   check('删除 → mock 持久化移除', deleted.inStorage)
 
   // 文件夹落点菜单：新建子文件夹 + 新建同级文件夹（无"在此"文案）。
@@ -452,10 +447,192 @@ try {
   const undoAfter = await page.evaluate(() => document.querySelectorAll('.me-tpc').length)
   check('Ctrl+Z 无效果（撤销时间线已隔离）', undoBefore === undoAfter, `${undoBefore} → ${undoAfter}`)
 
-  // ---- 10. 刷新后视图状态恢复（展开 + 主题，能力 D） -----------------------
-  // 收起 bar-daily → 等待防抖保存 → 刷新 → 仍收起。
+  // ---- 9.9 阶段四：能力 L 打开新标签页 / 复制链接（真实 tab 与剪贴板断言） --
+  // 剪贴板权限（headless 下 navigator.clipboard 需要授权）。
+  await browser.contexts()[0].grantPermissions(['clipboard-read', 'clipboard-write'], {
+    origin: `http://localhost:${PORT}`,
+  })
+  const popupPromise = page.waitForEvent('popup', { timeout: 8000 })
+  // 先经侧栏定位（画布平移使节点回到视口，boundingBox 才可用）。
+  await page.locator('aside').getByText('知乎', { exact: true }).click()
+  await page.waitForTimeout(800)
+  const zhihuBox = await page.locator('[data-nodeid="mebm-zhihu"]').boundingBox()
+  await page.mouse.click(
+    zhihuBox.x + zhihuBox.width / 2,
+    zhihuBox.y + zhihuBox.height / 2,
+    { button: 'right' },
+  )
+  await page.waitForTimeout(400)
+  await page.getByRole('menu').getByText('打开（新标签页）').click()
+  let popupUrl = ''
+  try {
+    const popup = await popupPromise
+    await popup.waitForLoadState('domcontentloaded', { timeout: 8000 })
+    popupUrl = popup.url()
+    await popup.close()
+  } catch (error) {
+    console.warn('[linknest] popup capture failed:', String(error))
+  }
+  check('右键书签 → 打开（新标签页）真实 tab 打开', popupUrl.includes('zhihu.com'), popupUrl)
+
+  await page.mouse.click(
+    zhihuBox.x + zhihuBox.width / 2,
+    zhihuBox.y + zhihuBox.height / 2,
+    { button: 'right' },
+  )
+  await page.waitForTimeout(400)
+  await page.getByRole('menu').getByText('复制链接').click()
+  await page.waitForTimeout(300)
+  const clipboardText = await page.evaluate(() => navigator.clipboard.readText())
+  check('右键书签 → 复制链接（剪贴板断言）', clipboardText.includes('zhihu.com'), clipboardText)
+  await page.keyboard.press('Escape')
+
+  // ---- 9.10 阶段四：能力 L 按名称排序（右键文件夹 → 顺序验证） -------------
+  await page.locator('aside').getByText('常用', { exact: true }).click()
+  await page.waitForTimeout(800)
+  const sortBox = await page.locator('[data-nodeid="mebar-daily"]').boundingBox()
+  await page.mouse.click(sortBox.x + sortBox.width / 2, sortBox.y + sortBox.height / 2, {
+    button: 'right',
+  })
+  await page.waitForTimeout(400)
+  await page.getByRole('menu').getByText('按名称排序').click()
+  await page.waitForTimeout(900)
+  const sorted = await page.evaluate(async () => {
+    const tree = await window.__lnMockBookmarks.getTree()
+    const find = (nodes, id) => {
+      for (const n of nodes) {
+        if (n.id === id) return n
+        if (n.children) {
+          const hit = find(n.children, id)
+          if (hit) return hit
+        }
+      }
+      return null
+    }
+    const daily = find(tree, 'bar-daily')
+    const titles = (daily?.children ?? []).map((c) => c.title)
+    const expected = [...titles].sort((a, b) => a.localeCompare(b, 'zh'))
+    return { titles, expected }
+  })
+  check(
+    '按名称排序 → getTree 顺序验证（locale 排序）',
+    sorted.titles.length > 1 && sorted.titles.join('|') === sorted.expected.join('|'),
+    sorted.titles.join('|'),
+  )
+
+  // ---- 9.11 显示模式切换（detail → compact → settings 持久化） ------------
+  // 侧栏定位「GitHub 验证」→ 面板「显示模式」切「精简」→ 画布节点无 URL 行。
+  await page.locator('aside').getByText('GitHub 验证', { exact: true }).click()
+  await page.waitForTimeout(800)
+  const compactBefore = await page.evaluate(
+    () => document.querySelector('[data-nodeid="mebm-github"]')?.querySelector('.ln-node-compact') != null,
+  )
+  check('默认详细模式（节点带 URL 行、无 compact 标记）', !compactBefore)
+  await page.getByRole('button', { name: '精简' }).click()
+  await page.waitForTimeout(600)
+  const compactMode = await page.evaluate(() => {
+    const el = document.querySelector('[data-nodeid="mebm-github"]')
+    const settings = JSON.parse(localStorage.getItem('mock-linknest:settings:v1') ?? '{"settings":{}}')
+    return {
+      compactClass: el?.querySelector('.ln-node-compact') != null,
+      noUrl: el?.querySelector('.ln-node-url') == null,
+      persisted: settings.settings?.defaultNodeVariant === 'compact',
+    }
+  })
+  check(
+    '切「精简」→ 画布无 URL 行 + settings 持久化',
+    compactMode.compactClass && compactMode.noUrl && compactMode.persisted,
+    JSON.stringify(compactMode),
+  )
+  await page.getByRole('button', { name: '详细' }).click()
+  await page.waitForTimeout(600)
+  const backDetail = await page.evaluate(
+    () => document.querySelector('[data-nodeid="mebm-github"]')?.querySelector('.ln-node-url') != null,
+  )
+  check('切回「详细」→ URL 行恢复', backDetail)
+
+  // ---- 9.12 阶段四：能力 M 侧栏多选批量删除 -------------------------------
+  // Esc 清空既有选择 → 普通单击「哔哩哔哩」（单选）→ Ctrl 单击「知乎」（追加）。
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(200)
+  await page.locator('aside button', { hasText: '哔哩哔哩' }).first().click()
+  await page.waitForTimeout(300)
+  // macOS 下 Control+click 触发 contextmenu（系统语义），多选用 Cmd（Meta）。
+  await page.locator('aside button', { hasText: '知乎' }).first().click({ modifiers: ['Meta'] })
+  await page.waitForTimeout(300)
+  const multiShown = await page.evaluate(() =>
+    document.querySelector('aside').innerText.includes('已选 2 项'),
+  )
+  check('侧栏 Ctrl 多选 → 头部「已选 2 项」', multiShown)
+  await page.keyboard.press('Delete')
+  await page.waitForTimeout(400)
+  const multiConfirm = await page.evaluate(
+    () => document.querySelector('[role="alertdialog"]')?.innerText.includes('删除 2 项') ?? false,
+  )
+  check('多选 Delete → 合并确认框', multiConfirm)
+  await page.locator('[data-testid="confirm-dialog-submit"]').click()
+  await page.waitForTimeout(1200)
+  const multiDeleted = await page.evaluate(async () => {
+    const tree = await window.__lnMockBookmarks.getTree()
+    const text = JSON.stringify(tree)
+    return !text.includes('哔哩哔哩') && !text.includes('知乎')
+  })
+  check('侧栏多选批量删除 → mock 树移除', multiDeleted)
+
+  // ---- 9.13 阶段四：能力 M 侧栏拖拽移动（三方一致） -----------------------
+  // 拖「GitHub 验证」行到「开发工具」行中间（移入）→ 画布/侧栏/getTree 一致。
+  const dragRow = page.locator('aside button', { hasText: 'GitHub 验证' }).first()
+  const targetRow = page.locator('aside button', { hasText: '开发工具' }).first()
+  const dragBox = await dragRow.boundingBox()
+  const targetBox = await targetRow.boundingBox()
+  await page.mouse.move(dragBox.x + dragBox.width / 2, dragBox.y + dragBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(targetBox.x + targetBox.width / 2, targetBox.y + targetBox.height / 2, {
+    steps: 20,
+  })
+  await page.mouse.up()
+  await page.waitForTimeout(1500)
+  const dnd = await page.evaluate(async () => {
+    const tree = await window.__lnMockBookmarks.getTree()
+    const find = (nodes, id) => {
+      for (const n of nodes) {
+        if (n.id === id) return n
+        if (n.children) {
+          const hit = find(n.children, id)
+          if (hit) return hit
+        }
+      }
+      return null
+    }
+    const github = find(tree, 'bm-github')
+    const canvasParent = document.querySelector('[data-nodeid="mebm-github"]')?.nodeObj?.parent?.id
+    // 侧栏行是兄弟元素（非 DOM 嵌套）：用缩进深度比较父子层级。
+    const rows = [...document.querySelectorAll('aside button[data-sidebar-id]')]
+    const devRow = rows.find((b) => b.dataset.sidebarId === 'bar-dev')
+    const ghRow = rows.find((b) => b.dataset.sidebarId === 'bm-github')
+    const depth = (el) => parseInt(el?.style?.paddingLeft ?? '0', 10)
+    return {
+      treeParent: github?.parentId ?? null,
+      canvasParent: canvasParent ?? null,
+      sidebarNested: !!devRow && !!ghRow && depth(ghRow) > depth(devRow),
+    }
+  })
+  check(
+    '侧栏拖拽移入 → 画布/侧栏/getTree 三方一致',
+    dnd.treeParent === 'bar-dev' && dnd.canvasParent === 'bar-dev' && dnd.sidebarNested,
+    JSON.stringify(dnd),
+  )
+
+  // ---- 10. 刷新后视图状态恢复（展开 + 主题 + 显示模式，能力 D） -----------
+  // 收起 bar-dev + 切「精简」→ 等待防抖保存 → 刷新 → 全部保留
+  // （bar-daily 已被清空，用 bar-dev 的展开状态验证；bm-github 现挂在其下）。
+  // 多选删除后选中已清空：先点侧栏行让面板出现，再切显示模式。
+  await page.locator('aside').getByText('GitHub 验证', { exact: true }).click()
+  await page.waitForTimeout(800)
+  await page.getByRole('button', { name: '精简' }).click()
+  await page.waitForTimeout(600)
   await page.evaluate(() => {
-    const tpc = document.querySelector('[data-nodeid="mebar-daily"]')
+    const tpc = document.querySelector('[data-nodeid="mebar-dev"]')
     const epd = tpc.parentElement.querySelector('.me-epd')
     const r = epd.getBoundingClientRect()
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
@@ -471,12 +648,21 @@ try {
   )
   await page.waitForTimeout(1000)
   const restored = await page.evaluate(() => ({
-    // bar-daily 已收起：其子节点（bm-zhihu）不在 DOM 即恢复成功。
-    stillCollapsed: !document.querySelector('[data-nodeid="mebm-zhihu"]'),
+    // bar-dev 已收起：其子节点（bm-github）不在 DOM 即恢复成功。
+    stillCollapsed: !document.querySelector('[data-nodeid="mebm-github"]'),
     darkRestored: document.documentElement.classList.contains('dark'),
   }))
   check('刷新后展开状态恢复（收起保持）', restored.stillCollapsed)
   check('刷新后主题恢复（深色保持）', restored.darkRestored)
+
+  // 显示模式持久化：点击侧栏行展开 bar-dev → 节点保持精简（无 URL 行）。
+  await page.locator('aside').getByText('GitHub 验证', { exact: true }).click()
+  await page.waitForTimeout(800)
+  const modeKept = await page.evaluate(() => {
+    const el = document.querySelector('[data-nodeid="mebm-github"]')
+    return el?.querySelector('.ln-node-compact') != null && el?.querySelector('.ln-node-url') == null
+  })
+  check('显示模式持久化刷新后保留（精简无 URL 行）', modeKept === true)
   await page.screenshot({ path: join(OUT_DIR, 'verify-restore.png') })
   report.screenshots.push('verify-restore.png')
 

@@ -76,7 +76,7 @@ subject 使用祈使语气、不超过 72 字符，不要以句号结尾。
 ## 架构约束（改动前请阅读）
 
 1. 浏览器书签 ID 是唯一关联标识（ME 节点 ID = 书签 ID），不自行生成 ID。
-2. `chrome.storage.local` 只存应用配置、节点元数据与视图状态，不维护书签副本。
+2. `chrome.storage.local` 只存应用配置与视图状态，不维护书签副本。
 3. 业务逻辑与 Mind Elixir 解耦：`adapters/` 负责数据转换，
    `features/editor/editor-controller.ts` 负责实例生命周期与事件桥接。
 4. 所有书签增删改移动必须经浏览器 API 执行并以结果为准。

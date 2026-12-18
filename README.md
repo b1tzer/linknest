@@ -6,10 +6,48 @@
 
 **核心原则：浏览器原生书签是唯一事实数据源，Linknest 只提供更好的可视化管理体验。**
 
-当前进度：**阶段三（画布内联编辑与排序边界收口）已完成**，设计见
+当前进度：**阶段四（显示模式与右键菜单体系）已完成**，设计见
+[docs/phase4-design.md](docs/phase4-design.md)；阶段三设计见
 [docs/phase3-design.md](docs/phase3-design.md)；阶段二设计见
 [docs/phase2-design.md](docs/phase2-design.md)；阶段一技术验证报告见
 [docs/phase1-verification.md](docs/phase1-verification.md)。
+
+## 功能（阶段四）
+
+**显示模式（能力 J）**
+
+- 两种渲染形态：`detail`（详细，图标 + 标题 + URL 行 / 计数角标）与
+  `compact`（精简，图标 + 标题，不显示 URL / 角标），全局设置
+  （`settings.defaultNodeVariant`，持久化、多标签页同步）；根节点（"/"）
+  两种模式渲染一致
+
+**属性编辑面板（能力 K）**
+
+- Inspector 就地编辑标题 / URL（`chrome.bookmarks.update`，URL 复用协议
+  白名单校验，favicon 按新 URL 重走缓存）+ 全局显示模式切换
+- 编辑态规范：单击进入、失焦/Enter 提交、Esc 取消；失败回显原值 + notice
+  「保存失败」；编辑期间节点被外部删除 → 「项目已变更」+ 整树重读
+- 虚拟根保持只读说明卡片
+
+**右键菜单体系（能力 L）**
+
+- 一个 `ContextMenu` 组件、两类宿主（画布节点 + 侧栏行/空白），菜单项按
+  「节点类型 × 选择范围」动态出项（6 种上下文决策表，纯函数单测覆盖）
+- 打开（新标签页）/ 在新窗口中打开 / 复制链接 / 复制标题 / 打开全部（去重 +
+  上限 10）/ 按名称排序（locale 排序 → 批量 moveBookmarks）/ 重命名 / 删除；
+  打开类动作无需新增权限（权限最小化），非扩展环境降级 `window.open`
+- 键盘导航：↑/↓ 移动、Enter 执行、Esc 关闭、点击外部关闭；快捷键提示右对齐
+  （F2 / Delete）、危险操作置底红色；画布空白右键保持平移
+
+**侧栏多选与拖拽（能力 M）**
+
+- 多选键位（文件管理器共识）：Ctrl/Cmd+单击切换、Shift+单击同级范围、
+  普通单击单选、Esc 清除；`selectionIds` 与画布主选中并存互不干扰；
+  头部显示「已选 n 项」、行 hover 显示子树书签数；Delete 键作用于集合
+- 拖拽：行内按下移动 > 5px 进入拖拽，拖动集合中一项 = 全集合移动；
+  落点三态（上 1/3 before / 下 1/3 after / 中间 in，仅文件夹），
+  拖拽中目标行高亮 + 落点指示线、边缘 30px 自动滚动；与画布拖拽同一
+  服务层 / 提示语 / 回滚策略（复用 `moveBookmarks` 与祖先过滤）
 
 ## 功能（阶段三）
 
@@ -73,11 +111,11 @@
 **状态持久化（能力 D / E）**
 
 - `chrome.storage.local` 版本化 schema：`linknest:view-state:v1`（展开快照 /
-  视口 / 选中，防抖写入）、`linknest:settings:v1`（主题 / 语言 /
-  「不再询问」，即存即生效、多标签页 onChanged 同步）、`linknest:meta:v1`
-  （自定义元数据，阶段二只建存储与对账）；迁移框架 + 损坏 JSON 备份重置
-- 外部删除清理：`onRemoved` 子树快照 → 元数据/视图状态一次性清理；
-  启动/重读对账 GC 清理孤儿元数据与幽灵展开/选中
+  视口 / 选中，防抖写入）、`linknest:settings:v1`（主题 / 语言 / 显示模式 /
+  「不再询问」，即存即生效、多标签页 onChanged 同步）；迁移框架 +
+  损坏 JSON 备份重置
+- 外部删除清理：`onRemoved` 子树快照 → 视图状态一次性清理；
+  启动/重读对账 GC 清理幽灵展开/选中
 
 ## 功能（阶段一）
 
@@ -194,7 +232,7 @@ linknest/
 │   ├── features/
 │   │   ├── bookmarks/       # bookmark-service（读写服务 + 增量树应用 + 删除选中转移）/ bookmark-events（delta 解析合并）/ clipboard（剪贴板 URL）
 │   │   ├── favicons/        # favicon-service（三级缓存 + SW 字节拉取 + 错误链）
-│   │   ├── storage/         # document-store（通用版本化存储）/ metadata-store / app-stores（view-state + settings）
+│   │   ├── storage/         # document-store（通用版本化存储）/ app-stores（view-state + settings）
 │   │   └── editor/          # editor-controller（画布生命周期 + 增量应用 + 内联新建键位）/ theme
 │   ├── hooks/
 │   ├── i18n/messages.ts     # 文案集中管理（zh-CN / en）
@@ -208,14 +246,15 @@ linknest/
 └── docs/
     ├── phase1-verification.md   # 阶段一技术验证报告
     ├── phase2-design.md         # 阶段二设计（书签数据层）
-    └── phase3-design.md         # 阶段三设计（画布内联编辑与排序边界）
+    ├── phase3-design.md         # 阶段三设计（画布内联编辑与排序边界）
+    ├── phase4-design.md         # 阶段四设计（显示模式与右键菜单体系）
+    └── phase5-design.md         # 阶段五设计（搜索、撤销重做与设置）
 ```
 
 ## 架构约束
 
 1. 浏览器书签 ID 是唯一关联标识（ME 节点 ID = 书签 ID），不自行生成 ID。
-2. `chrome.storage.local` 只存应用配置、节点元数据与视图状态（阶段二接入），
-   不维护书签副本。
+2. `chrome.storage.local` 只存应用配置与视图状态，不维护书签副本。
 3. 业务逻辑与 Mind Elixir 解耦：适配器（`adapters/`）负责数据转换，
    控制器（`features/editor/editor-controller.ts`）负责实例生命周期与事件桥接，
    未来更换可视化引擎只需替换这两层。

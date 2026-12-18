@@ -1,16 +1,28 @@
 /**
- * 节点自定义渲染模板（阶段一：默认节点 = 图标 + 名称，文件夹/书签两种变体）。
+ * 节点自定义渲染模板。
  *
  * Mind Elixir 通过 NodeObj.dangerouslySetInnerHTML 支持整节点自定义 HTML
  * （已验证源码：renderNode 中该属性完全替换节点内容）。
  *
- * 架构约束（与产品规格一致）：
- *  - 节点样式与业务数据分离：模板只负责把数据渲染成 HTML 字符串；
- *  - 颜色等样式走 NodeObj.style / CSS 变量，不硬编码在模板里；
- *  - 节点属性可扩展：模板按 metadata.appearance.variant 切换（阶段四扩展 card/compact/info）；
+ * 显示模式（回退后收敛）：两种 ——
+ *  - detail（详细）：图标 + 标题 + URL 行 / 计数角标；
+ *  - compact（精简）：图标 + 标题（不显示 URL / 角标）。
+ * 全局设置 `settings.defaultNodeVariant`，所有节点同一模式；根节点恒 detail
+ * （无 URL / 角标，两种模式渲染一致）。
+ *
+ * 架构约束：
+ *  - 模板只负责把数据渲染成 HTML 字符串，样式走 CSS；
  *  - 所有用户数据（标题/URL）必须 HTML 转义；
- *  - favicon 加载失败由容器级错误委托兜底为默认图标（MV3 CSP 禁止内联 onerror 脚本）。
+ *  - favicon 加载失败由容器级错误委托兜底为默认图标（MV3 CSP 禁止内联 onerror）。
  */
+
+/** 显示模式（能力 J 收敛版）。 */
+export type DisplayMode = 'compact' | 'detail'
+
+/** 解析显示模式：未知值一律回落 detail。 */
+export function resolveDisplayMode(value: string | undefined): DisplayMode {
+  return value === 'compact' ? 'compact' : 'detail'
+}
 
 /** HTML 转义（防止书签标题/URL 注入节点 HTML）。 */
 export function escapeHtml(value: string): string {
@@ -35,8 +47,10 @@ export const FOLDER_ICON_SVG =
 
 export interface FolderNodeTemplateData {
   title: string
-  /** 子树书签总数（0 时不渲染角标）。 */
+  /** 子树书签总数（0 时不渲染角标；compact 不渲染）。 */
   childBookmarkCount: number
+  /** 显示模式（默认 detail）。 */
+  mode?: DisplayMode
 }
 
 export interface RootNodeTemplateData {
@@ -48,10 +62,10 @@ export interface BookmarkNodeTemplateData {
   title: string
   /** 书签 URL（原始，用于展示与打开）。 */
   url?: string
-  /** 自定义图标 URL（metadata.appearance.icon），缺省用默认图标。 */
-  iconUrl?: string
   /** URL 展示文本（已截断处理，见 urlDisplayText）。 */
   urlDisplay?: string
+  /** 显示模式（默认 detail）。 */
+  mode?: DisplayMode
   /**
    * favicon 解析结果：初始 src + host + 候选链。
    * 候选链用于加载失败时逐级兜底（容器级错误委托），host 用于后台字节缓存热替换。
@@ -63,23 +77,26 @@ export interface BookmarkNodeTemplateData {
   }
 }
 
-/** 文件夹节点模板（图标 + 名称 + 书签计数角标）。 */
+/** 文件夹节点模板：图标 + 名称 + 书签计数角标（detail）；compact 无角标。 */
 export function buildFolderNodeHtml(data: FolderNodeTemplateData): string {
   const title = escapeHtml(data.title)
+  const mode = resolveDisplayMode(data.mode)
+  const icon = `<span class="ln-node-icon ln-node-icon-folder">${FOLDER_ICON_SVG}</span>`
+  const compactCls = mode === 'compact' ? ' ln-node-compact' : ''
   const badge =
-    data.childBookmarkCount > 0
+    mode === 'detail' && data.childBookmarkCount > 0
       ? `<span class="ln-node-badge">${data.childBookmarkCount}</span>`
       : ''
   return [
-    '<div class="ln-node ln-node-folder">',
-    `<span class="ln-node-icon ln-node-icon-folder">${FOLDER_ICON_SVG}</span>`,
+    `<div class="ln-node ln-node-folder${compactCls}">`,
+    icon,
     `<span class="ln-node-title" title="${title}">${title}</span>`,
     badge,
     '</div>',
   ].join('')
 }
 
-/** 虚拟根节点模板（只展示 "/"，不渲染图标与角标）。 */
+/** 根节点模板（只展示 "/"；两种模式渲染一致）。 */
 export function buildRootNodeHtml(data: RootNodeTemplateData): string {
   const title = escapeHtml(data.title)
   return [
@@ -89,25 +106,35 @@ export function buildRootNodeHtml(data: RootNodeTemplateData): string {
   ].join('')
 }
 
-/** 书签节点模板（favicon/默认图标 + 标题 + 主机名）。 */
+/** favicon 候选链属性（加载失败逐级兜底 + 后台字节缓存热替换）。 */
+function faviconAttrs(favicon: BookmarkNodeTemplateData['favicon']): string {
+  if (!favicon || !favicon.host || !favicon.candidates || favicon.candidates.length === 0) {
+    return ''
+  }
+  return (
+    ` data-favicon-host="${escapeHtml(favicon.host)}"` +
+    ` data-favicon-step="0"` +
+    ` data-favicon-candidates="${escapeHtml(JSON.stringify(favicon.candidates))}"`
+  )
+}
+
+/** 书签节点模板：favicon/默认图标 + 标题 + URL 行（detail）；compact 无 URL 行。 */
 export function buildBookmarkNodeHtml(data: BookmarkNodeTemplateData): string {
   const title = escapeHtml(data.title)
-  const favicon = data.iconUrl ? undefined : data.favicon
-  const src = data.iconUrl ?? favicon?.src ?? DEFAULT_BOOKMARK_ICON
-  const faviconAttrs =
-    favicon && favicon.host && favicon.candidates && favicon.candidates.length > 0
-      ? ` data-favicon-host="${escapeHtml(favicon.host)}"` +
-        ` data-favicon-step="0"` +
-        ` data-favicon-candidates="${escapeHtml(JSON.stringify(favicon.candidates))}"`
-      : ''
-  const urlLine = data.urlDisplay
-    ? `<span class="ln-node-url">${escapeHtml(data.urlDisplay)}</span>`
-    : ''
-  return [
-    '<div class="ln-node ln-node-bookmark">',
+  const mode = resolveDisplayMode(data.mode)
+  const src = data.favicon?.src ?? DEFAULT_BOOKMARK_ICON
+  const icon =
     `<span class="ln-node-icon ln-node-icon-bookmark">` +
-      `<img class="ln-favicon" src="${escapeHtml(src)}" alt="" loading="lazy"${faviconAttrs} />` +
-      `</span>`,
+    `<img class="ln-favicon" src="${escapeHtml(src)}" alt="" loading="lazy"${faviconAttrs(data.favicon)} />` +
+    `</span>`
+  const urlLine =
+    mode === 'detail' && data.urlDisplay
+      ? `<span class="ln-node-url">${escapeHtml(data.urlDisplay)}</span>`
+      : ''
+  const compactCls = mode === 'compact' ? ' ln-node-compact' : ''
+  return [
+    `<div class="ln-node ln-node-bookmark${compactCls}">`,
+    icon,
     '<span class="ln-node-text">',
     `<span class="ln-node-title" title="${title}">${title}</span>`,
     urlLine,

@@ -31,10 +31,53 @@ export async function loadBookmarkTree(): Promise<BookmarkNode[]> {
  * （调用方必须回滚画布，不允许 UI 假装成功）。
  */
 export async function updateBookmarkTitle(id: string, title: string): Promise<BookmarkNode> {
-  const trimmed = title.trim()
-  if (!trimmed) throw new Error('Bookmark title must not be empty')
+  return updateBookmark(id, { title })
+}
+
+/** updateBookmark 的可选字段（能力 K：属性面板标题 / URL 编辑）。 */
+export interface UpdateBookmarkInput {
+  title?: string
+  url?: string
+}
+
+/**
+ * 更新书签标题 / URL（同步浏览器原生书签，能力 K）。
+ *
+ * 服务层校验：标题 trim 非空；URL 复用能力 A 的协议白名单校验。
+ * 浏览器最终裁决：校验通过仍可能被拒（节点已删、托管节点）→ reject 透传。
+ */
+export async function updateBookmark(id: string, changes: UpdateBookmarkInput): Promise<BookmarkNode> {
+  const patch: { title?: string; url?: string } = {}
+
+  if (changes.title !== undefined) {
+    const title = changes.title.trim()
+    if (!title) throw new Error('Bookmark title must not be empty')
+    patch.title = title
+  }
+  if (changes.url !== undefined) {
+    const url = changes.url.trim()
+    if (!url) throw new Error('Bookmark URL must not be empty')
+    const error = validateBookmarkUrl(url)
+    if (error) throw new Error(`Invalid bookmark URL: ${url}`)
+    patch.url = url
+  }
+  if (patch.title === undefined && patch.url === undefined) {
+    throw new Error('Nothing to update')
+  }
+
   const api = getBookmarkApi()
-  return api.update(id, { title: trimmed })
+  return api.update(id, patch)
+}
+
+/**
+ * 按名称排序（locale 感知，能力 L「按名称排序」）：
+ * 返回按标题排序后的子节点 id 序列（供 moveBookmarks 批量重排）。
+ */
+export function sortChildrenByName(children: BookmarkNode[], locale?: string): string[] {
+  const collator = new Intl.Collator(locale, { numeric: true, sensitivity: 'base' })
+  return [...children]
+    .sort((a, b) => collator.compare(a.title, b.title))
+    .map((child) => child.id)
 }
 
 /** 单条书签移动指令（parentId 为 null 表示移动到顶层）。 */

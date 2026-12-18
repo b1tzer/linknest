@@ -266,10 +266,12 @@ export function createMockBookmarkApi(): MockBookmarkApi {
     getTree: () => Promise.resolve(JSON.parse(JSON.stringify(tree))),
     // 模拟 chrome.bookmarks.update：改内存树并派发 onChanged（真实浏览器
     // update 同样会触发 onChanged 广播，保持双向链路行为一致）。
+    // 阶段四起支持 url 变更（能力 K：属性面板 URL 编辑）。
     update: async (id, changes) => {
       const node = findInTree(tree, id)
       if (!node) throw new Error(`No bookmark node with id: ${id}`)
       if (changes.title !== undefined) node.title = changes.title
+      if (changes.url !== undefined) node.url = changes.url
       persistTree(tree)
       onChanged.fire(id, changes)
       return JSON.parse(JSON.stringify(node)) as BookmarkNode

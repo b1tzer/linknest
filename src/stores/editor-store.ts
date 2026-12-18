@@ -12,6 +12,7 @@ import { bookmarkKind } from '../types/bookmarks'
 import type { Locale, MessageKey } from '../i18n/messages'
 import { DEFAULT_LOCALE } from '../i18n/messages'
 import type { RuntimeEnvironment } from '../platform/browser'
+import { countDescendantBookmarks } from '../features/bookmarks/bookmark-service'
 
 export type LoadStatus = 'idle' | 'loading' | 'ready' | 'error'
 
@@ -20,6 +21,8 @@ export interface OutlineItem {
   title: string
   kind: 'folder' | 'bookmark'
   childCount: number
+  /** 子树书签总数（侧栏行 hover 计数提示）。 */
+  bookmarkCount: number
   children?: OutlineItem[]
 }
 
@@ -30,6 +33,12 @@ export interface SelectedNodeInfo {
   url?: string
   childCount: number
   bookmarkCount: number
+}
+
+/** 临时提示（文案 key + 可选插值参数，能力 L 批量打开计数等）。 */
+export interface NoticeInfo {
+  key: MessageKey
+  params?: Record<string, string | number>
 }
 
 /** 最近操作：画布操作（ME operation）、重命名或创建/删除（能力 A/B）。 */
@@ -57,10 +66,15 @@ interface EditorState {
   outline: OutlineItem[]
   stats: { roots: number; folders: number; bookmarks: number }
   selectedNode: SelectedNodeInfo | null
+  /**
+   * 侧栏多选集合（能力 M）：驱动侧栏行高亮与批量操作。
+   * 主选中（selectedNode）恒为集合内最后交互项；两个选择域并存互不干扰。
+   */
+  selectionIds: string[]
   zoom: number
   lastOperation: LastOperationInfo | null
-  /** 临时提示（文案 key，自动清除）。 */
-  notice: MessageKey | null
+  /** 临时提示（自动清除）。 */
+  notice: NoticeInfo | null
 
   setEnvironment: (env: RuntimeEnvironment) => void
   setLocale: (locale: Locale) => void
@@ -68,9 +82,10 @@ interface EditorState {
   setStatus: (status: LoadStatus, errorMessage?: string) => void
   setRoots: (roots: BookmarkNode[]) => void
   setSelectedNode: (node: SelectedNodeInfo | null) => void
+  setSelectionIds: (ids: string[]) => void
   setZoom: (zoom: number) => void
   setLastOperation: (info: LastOperationInfo) => void
-  setNotice: (notice: MessageKey | null) => void
+  setNotice: (notice: NoticeInfo | MessageKey | null) => void
 }
 
 function buildOutline(nodes: BookmarkNode[]): OutlineItem[] {
@@ -79,6 +94,7 @@ function buildOutline(nodes: BookmarkNode[]): OutlineItem[] {
     title: node.title,
     kind: bookmarkKind(node),
     childCount: node.children?.length ?? 0,
+    bookmarkCount: countDescendantBookmarks(node),
     children: node.children ? buildOutline(node.children) : undefined,
   }))
 }
@@ -92,6 +108,7 @@ export const useEditorStore = create<EditorState>()((set) => ({
   outline: [],
   stats: { roots: 0, folders: 0, bookmarks: 0 },
   selectedNode: null,
+  selectionIds: [],
   zoom: 1,
   lastOperation: null,
   notice: null,
@@ -107,9 +124,10 @@ export const useEditorStore = create<EditorState>()((set) => ({
       stats: countStats(roots),
     }),
   setSelectedNode: (selectedNode) => set({ selectedNode }),
+  setSelectionIds: (selectionIds) => set({ selectionIds }),
   setZoom: (zoom) => set({ zoom }),
   setLastOperation: (info) => set({ lastOperation: info }),
-  setNotice: (notice) => set({ notice }),
+  setNotice: (notice) => set({ notice: typeof notice === 'string' ? { key: notice } : notice }),
 }))
 
 function countStats(roots: BookmarkNode[]): { roots: number; folders: number; bookmarks: number } {

@@ -16,26 +16,25 @@
 
 import type { MindElixirData, NodeObj, Operation } from 'mind-elixir'
 import type { BookmarkNode } from '../types/bookmarks'
-import type { BookmarkMetadata } from '../types/bookmarks'
 import { bookmarkKind } from '../types/bookmarks'
 import type { FaviconTemplateData } from '../features/favicons/favicon-service'
 import {
   buildBookmarkNodeHtml,
   buildFolderNodeHtml,
   buildRootNodeHtml,
+  resolveDisplayMode,
+  type DisplayMode,
   urlDisplayText,
 } from './node-templates'
 
 /** 虚拟 root 的保留 ID（不属于任何浏览器书签）。 */
 export const VIRTUAL_ROOT_ID = '__linknest__virtual_root'
 
-/** 挂在 NodeObj.metadata 上的节点元信息。 */
+/** 挂在 NodeObj.metadata 上的节点元信息（回退后收敛：仅类型标识与来源）。 */
 export interface LinknestNodeMeta {
   kind: 'folder' | 'bookmark' | 'virtual-root'
   bookmarkId?: string
   url?: string
-  /** 自定义图标（metadata.appearance.icon）。 */
-  icon?: string
   /**
    * 单根模式下作为画布根节点的文件夹：标题为空时按 "/" 虚拟根样式
    * 渲染（仅展示样式，节点本身仍是可重命名的真实书签文件夹）。
@@ -44,14 +43,14 @@ export interface LinknestNodeMeta {
 }
 
 export interface AdapterBuildOptions {
-  /** 应用自定义元数据（按书签 ID 索引）。 */
-  metadataById?: Record<string, BookmarkMetadata>
   /** 外部指定的展开状态（优先于默认展开深度）。 */
   expandedOverride?: Record<string, boolean>
   /** 默认展开深度：0=仅根目录展开；超过该深度的节点默认收起。 */
   defaultExpandDepth?: number
   /** favicon 解析器（favicon 服务），为书签节点生成图标数据。 */
   resolveFavicon?: (url: string) => FaviconTemplateData | undefined
+  /** 全局显示模式（settings.defaultNodeVariant：compact / detail）。 */
+  mode?: DisplayMode
 }
 
 const DEFAULT_EXPAND_DEPTH = 2
@@ -85,10 +84,10 @@ export function bookmarksToMindElixirData(
   roots: BookmarkNode[],
   options: AdapterBuildOptions = {},
 ): MindElixirData<LinknestNodeMeta> {
-  const metadataById = options.metadataById ?? {}
   const expandedOverride = options.expandedOverride ?? {}
   const defaultExpandDepth = options.defaultExpandDepth ?? DEFAULT_EXPAND_DEPTH
   const resolveFavicon = options.resolveFavicon
+  const mode = resolveDisplayMode(options.mode)
 
   const buildChildren = (nodes: BookmarkNode[], depth: number): NodeObj<LinknestNodeMeta>[] =>
     nodes.map((node) => buildNode(node, depth))
@@ -99,14 +98,7 @@ export function bookmarksToMindElixirData(
     isCanvasRoot = false,
   ): NodeObj<LinknestNodeMeta> => {
     const kind = bookmarkKind(node)
-    const meta = metadataById[node.id]
-    const appearance = meta?.appearance
     const childCount = node.children?.length ?? 0
-
-    const style: NodeObj['style'] = {}
-    if (appearance?.color) {
-      style.background = appearance.color
-    }
 
     const expanded =
       expandedOverride[node.id] ??
@@ -114,7 +106,7 @@ export function bookmarksToMindElixirData(
 
     const metadata: LinknestNodeMeta =
       kind === 'bookmark'
-        ? { kind, bookmarkId: node.id, url: node.url, icon: appearance?.icon }
+        ? { kind, bookmarkId: node.id, url: node.url }
         : { kind, bookmarkId: node.id, canvasRoot: isCanvasRoot }
 
     if (kind === 'folder') {
@@ -124,11 +116,11 @@ export function bookmarksToMindElixirData(
         dangerouslySetInnerHTML: renderLinknestNodeHtml({
           kind: 'folder',
           title: node.title,
+          mode,
           childBookmarkCount: countBookmarks(node),
           // 画布根目录没有名字时按 "/" 虚拟根样式展示。
           emptyRootStyle: isCanvasRoot && !node.title.trim(),
         }),
-        style,
         expanded,
         metadata,
         children: buildChildren(node.children ?? [], depth + 1),
@@ -142,10 +134,9 @@ export function bookmarksToMindElixirData(
         kind: 'bookmark',
         title: node.title,
         url: node.url,
-        icon: appearance?.icon,
+        mode,
         favicon: node.url ? resolveFavicon?.(node.url) : undefined,
       }),
-      style,
       metadata,
     }
   }
@@ -199,28 +190,30 @@ export function renderLinknestNodeHtml(input: {
   kind: LinknestNodeMeta['kind']
   title: string
   url?: string
-  icon?: string
   favicon?: FaviconTemplateData
   childBookmarkCount?: number
+  mode?: DisplayMode
   /** 画布根目录标题为空时按 "/" 虚拟根样式渲染（仅展示，节点仍可重命名）。 */
   emptyRootStyle?: boolean
 }): string {
   switch (input.kind) {
     case 'folder':
+      // 根形态（虚拟根 + 空标题画布根）：不渲染图标/角标。
       if (input.emptyRootStyle) {
         return buildRootNodeHtml({ title: '/' })
       }
       return buildFolderNodeHtml({
         title: input.title,
         childBookmarkCount: input.childBookmarkCount ?? 0,
+        mode: input.mode,
       })
     case 'bookmark':
       return buildBookmarkNodeHtml({
         title: input.title,
         url: input.url,
-        iconUrl: input.icon,
         urlDisplay: input.url ? urlDisplayText(input.url) : undefined,
         favicon: input.favicon,
+        mode: input.mode,
       })
     case 'virtual-root':
       return buildRootNodeHtml({ title: '/' })
