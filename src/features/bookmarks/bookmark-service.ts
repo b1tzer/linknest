@@ -54,15 +54,18 @@ export interface BookmarkMoveSpec {
  *  - 全部节点源父 !== 目标父（跨父）：按最终 index 升序逐个 move；
  *  - 混合（部分同父部分跨父）：拒绝执行（浏览器逐条 move 无法同时
  *    保持两组 index 语义），抛错由调用方回滚画布。
+ *
+ * @returns 实际按序执行的移动指令（H4：调用方按此顺序先行更新内存树，
+ *  与浏览器逐条 move 的收敛结果一致）。
  */
-export async function moveBookmarks(specs: BookmarkMoveSpec[]): Promise<void> {
-  if (specs.length === 0) return
+export async function moveBookmarks(specs: BookmarkMoveSpec[]): Promise<BookmarkMoveSpec[]> {
+  if (specs.length === 0) return []
   const api = getBookmarkApi()
 
   if (specs.length === 1) {
     const spec = specs[0]
     await api.move(spec.id, { parentId: spec.parentId ?? undefined, index: spec.index })
-    return
+    return [spec]
   }
 
   // 查源父：同父判定。
@@ -82,6 +85,7 @@ export async function moveBookmarks(specs: BookmarkMoveSpec[]): Promise<void> {
   for (const spec of ordered) {
     await api.move(spec.id, { parentId: spec.parentId ?? undefined, index: spec.index })
   }
+  return ordered
 }
 
 // ---------------------------------------------------------------------------
@@ -182,7 +186,11 @@ export async function removeBookmarks(ids: string[]): Promise<RemoveBookmarksRes
   const tree = normalizeBookmarkTree(await api.getTree())
   const idSet = new Set(ids)
   const parentOf = new Map<string, string | undefined>()
-  for (const node of flattenBookmarks(tree)) parentOf.set(node.id, node.parentId)
+  const nodeById = new Map<string, BookmarkNode>()
+  for (const node of flattenBookmarks(tree)) {
+    parentOf.set(node.id, node.parentId)
+    nodeById.set(node.id, node)
+  }
 
   const removable: string[] = []
   for (const id of ids) {
@@ -200,8 +208,12 @@ export async function removeBookmarks(ids: string[]): Promise<RemoveBookmarksRes
 
   const removedIds: string[] = []
   for (const id of removable) {
+    // Chrome 语义：remove 支持书签与空文件夹；非空文件夹走 removeTree
+    // （递归删除子树）。快照中已不存在的节点按书签处理（not-found 容错）。
+    const isFolder = (nodeById.get(id)?.children?.length ?? 0) > 0
     try {
-      await api.remove(id)
+      if (isFolder) await api.removeTree(id)
+      else await api.remove(id)
       removedIds.push(id)
     } catch (error) {
       if (isBookmarkNotFoundError(error)) continue
@@ -209,6 +221,75 @@ export async function removeBookmarks(ids: string[]): Promise<RemoveBookmarksRes
     }
   }
   return { removedIds }
+}
+
+// ---------------------------------------------------------------------------
+// 能力 G：删除后选中转移（纯函数，可单测）
+// ---------------------------------------------------------------------------
+
+/** 删除选中转移锚点：从被删节点位置逐层向上的 (父 id, 位置) 链。 */
+export interface DeleteFocusAnchor {
+  /** 第一层为被删节点的 (父, index)；随后逐层上溯（父的父……直到顶层）。 */
+  chain: { id: string | null; index: number }[]
+}
+
+/**
+ * G1 锚点计算：仅「单选中且非根目录」删除时返回锚点；
+ * 多选删除 / 根目录删除 → null（清空选中）。
+ */
+export function buildDeleteFocusAnchor(
+  roots: BookmarkNode[],
+  ids: string[],
+): DeleteFocusAnchor | null {
+  if (ids.length !== 1) return null
+  const node = findBookmarkById(roots, ids[0])
+  if (!node) return null
+  if (node.parentId === undefined) return null // 根目录删除 → 清空选中。
+
+  const parentOf = new Map<string, BookmarkNode>()
+  for (const n of flattenBookmarks(roots)) parentOf.set(n.id, n)
+
+  const chain: { id: string | null; index: number }[] = []
+  let parentId: string | null = node.parentId ?? null
+  let index = node.index ?? 0
+  while (true) {
+    chain.push({ id: parentId, index })
+    if (parentId === null) break
+    const parent = parentOf.get(parentId)
+    if (!parent) break
+    index = parent.index ?? 0
+    parentId = parent.parentId ?? null
+  }
+  return { chain }
+}
+
+/**
+ * G1 转移目标解析（删除后按新树）：
+ *  1. 同下标兄弟（删除后占据该位置的节点）；
+ *  2. 越界（删的是末尾）→ 原父最后一个孩子；
+ *  3. 无兄弟 → 父节点；
+ *  4. 父也被删（级联/并发）→ 逐层上溯到第一个存活祖先；
+ *  5. 全部删光 → null。
+ */
+export function resolveDeleteFocusTarget(
+  roots: BookmarkNode[],
+  anchor: DeleteFocusAnchor,
+): string | null {
+  for (const level of anchor.chain) {
+    const siblings =
+      level.id === null
+        ? roots
+        : (findBookmarkById(roots, level.id)?.children ?? undefined)
+    if (siblings && siblings.length > 0) {
+      if (level.index < siblings.length) return siblings[level.index].id
+      return siblings[siblings.length - 1].id
+    }
+    // 无兄弟 → 父节点存活则选父；否则继续上溯。
+    if (level.id === null) return null
+    const parent = findBookmarkById(roots, level.id)
+    if (parent) return parent.id
+  }
+  return null
 }
 
 // ---------------------------------------------------------------------------
@@ -370,20 +451,19 @@ function applyReordered(roots: BookmarkNode[], delta: Extract<BookmarkDelta, { t
   const nextOrder = delta.childIds.join('\u0000')
   if (currentOrder === nextOrder) return { result: 'noop', roots }
 
+  // H9 陈旧防御：childIds 与内存子 id 集合不一致（多 / 少 / 含未知 id）→
+  // 排序数据源已不可信，返回 invalid 走 ③ 兜底重读（重读最稳）。
+  const currentIds = new Set(children.map((c) => c.id))
+  const nextIds = new Set(delta.childIds)
+  const setsMatch =
+    currentIds.size === nextIds.size && [...currentIds].every((id) => nextIds.has(id))
+  if (!setsMatch) return { result: 'invalid', roots }
+
   const next = cloneTree(roots)
   const target = findBookmarkById(next, delta.id)
   if (!target?.children) return { result: 'invalid', roots }
-  // 按 childIds 重排；childIds 之外的既有子节点防御性保留在尾部。
   const byId = new Map(target.children.map((c) => [c.id, c]))
-  const ordered: BookmarkNode[] = []
-  for (const id of delta.childIds) {
-    const child = byId.get(id)
-    if (child) ordered.push(child)
-  }
-  for (const child of target.children) {
-    if (!ordered.includes(child)) ordered.push(child)
-  }
-  target.children = ordered
+  target.children = delta.childIds.map((id) => byId.get(id) as BookmarkNode)
   return { result: 'applied', roots: normalizeBookmarkTree(next) }
 }
 

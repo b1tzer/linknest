@@ -496,3 +496,70 @@ describe('countBookmarksInNodeObj（重命名后重建文件夹角标）', () =>
 function collectNodes(node: NodeObj<LinknestNodeMeta>): NodeObj<LinknestNodeMeta>[] {
   return [node, ...(node.children ?? []).flatMap(collectNodes)]
 }
+
+describe('operationToBookmarkChange（H2 多选拖拽祖先过滤）', () => {
+  const roots: BookmarkNode[] = [
+    {
+      id: 'bar',
+      title: '书签栏',
+      parentId: undefined,
+      index: 0,
+      children: [
+        {
+          id: 'f',
+          title: 'F',
+          parentId: 'bar',
+          index: 0,
+          children: [{ id: 'a', title: 'A', url: 'https://a', parentId: 'f', index: 0 }],
+        },
+        { id: 'b', title: 'B', url: 'https://b', parentId: 'bar', index: 1 },
+      ],
+    },
+  ]
+
+  function meNode(id: string, kind: 'folder' | 'bookmark'): NodeObj<LinknestNodeMeta> {
+    return { id, topic: id, metadata: { kind, bookmarkId: id } } as NodeObj<LinknestNodeMeta>
+  }
+
+  function moveOp(
+    name: 'moveNodesIn' | 'moveNodesBefore' | 'moveNodesAfter',
+    targets: NodeObj<LinknestNodeMeta>[],
+    destination: NodeObj<LinknestNodeMeta>,
+    destinationParentChildren: NodeObj<LinknestNodeMeta>[],
+  ): Operation {
+    const dest = { ...destination, children: destinationParentChildren }
+    for (const child of destinationParentChildren) {
+      ;(child as { parent?: unknown }).parent = dest
+    }
+    return { name, target: targets, destination: dest } as unknown as Operation
+  }
+
+  it('选中集含「父文件夹 + 其后代」→ 只移动最顶层选中项（父）', () => {
+    const f = meNode('f', 'folder')
+    const a = meNode('a', 'bookmark')
+    const bar = meNode('bar', 'folder')
+    const op = moveOp('moveNodesIn', [f, a], bar, [f, a])
+    const change = operationToBookmarkChange(op, roots)
+    expect(change).not.toBeNull()
+    expect(change?.ids).toEqual(['f'])
+    expect(change?.parentId).toBe('bar')
+  })
+
+  it('不提供 roots → 不过滤（保持原有行为）', () => {
+    const f = meNode('f', 'folder')
+    const a = meNode('a', 'bookmark')
+    const bar = meNode('bar', 'folder')
+    const op = moveOp('moveNodesIn', [f, a], bar, [f, a])
+    const change = operationToBookmarkChange(op)
+    expect(change?.ids).toEqual(['f', 'a'])
+  })
+
+  it('纯同级多选（无祖先关系）→ 全部保留并按目标父最终顺序输出', () => {
+    const b = meNode('b', 'bookmark')
+    const a = meNode('a', 'bookmark')
+    const bar = meNode('bar', 'folder')
+    const op = moveOp('moveNodesIn', [b, a], bar, [a, b])
+    const change = operationToBookmarkChange(op, roots)
+    expect(change?.ids).toEqual(['a', 'b'])
+  })
+})

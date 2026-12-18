@@ -300,6 +300,158 @@ try {
   await page.keyboard.press('Escape')
   await page.waitForTimeout(300)
 
+  // ---- 9.5 能力 F：Tab 内联新建（子文件夹 → 内联编辑 → Enter 三方一致） -----
+  // 选中画布节点「开发工具」（文件夹）→ Tab → 子文件夹 + 编辑框。
+  const devPoint = await page.evaluate(() => {
+    const el = document.querySelector('[data-nodeid="mebar-dev"]')
+    const r = el.getBoundingClientRect()
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+  })
+  await page.mouse.click(devPoint.x, devPoint.y)
+  await page.waitForTimeout(300)
+  await page.keyboard.press('Tab')
+  await page.waitForTimeout(1200)
+  const inlineEdit = await page.evaluate(() => ({
+    input: document.querySelector('.ln-rename-input')?.value ?? null,
+  }))
+  check('Tab 内联新建（编辑框预填默认标题）', inlineEdit.input === '新建文件夹', String(inlineEdit.input))
+  if (inlineEdit.input) {
+    await page.keyboard.type('内联测试文件夹')
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(1500)
+  }
+  const inlineCreated = await page.evaluate(() => ({
+    onCanvas: document.body.innerText.includes('内联测试文件夹'),
+    inSidebar: document.querySelectorAll('aside')[0]?.innerText.includes('内联测试文件夹'),
+    inStorage: (localStorage.getItem('linknest:mock-bookmarks:v1') ?? '').includes('内联测试文件夹'),
+  }))
+  check('内联新建 → 画布/侧栏/持久化三方一致', inlineCreated.onCanvas && inlineCreated.inSidebar && inlineCreated.inStorage)
+
+  // ---- 9.6 能力 F：双击空白顶层新建 + Esc 保留默认标题 ---------------------
+  const blankPoint = await page.evaluate(() => {
+    const map = document.querySelector('.ln-map')
+    if (!map) return null
+    const r = map.getBoundingClientRect()
+    for (let x = r.right - 24; x > r.left; x -= 28) {
+      for (let y = r.bottom - 24; y > r.top; y -= 28) {
+        const el = document.elementFromPoint(x, y)
+        if (!el?.closest('.me-tpc') && !el?.closest('.me-epd') && !el?.closest('.ln-rename-input')) {
+          return { x, y }
+        }
+      }
+    }
+    return null
+  })
+  const topFolderCountBefore = await page.evaluate(
+    () => (JSON.parse(localStorage.getItem('linknest:mock-bookmarks:v1') ?? '[]')).length,
+  )
+  if (blankPoint) {
+    await page.mouse.dblclick(blankPoint.x, blankPoint.y)
+    await page.waitForTimeout(1200)
+    const blankEdit = await page.evaluate(() => ({
+      input: document.querySelector('.ln-rename-input')?.value ?? null,
+    }))
+    check('双击空白 → 顶层新建并进入编辑', blankEdit.input === '新建文件夹', String(blankEdit.input))
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(800)
+  }
+  const escKept = await page.evaluate(() => {
+    const tree = JSON.parse(localStorage.getItem('linknest:mock-bookmarks:v1') ?? '[]')
+    return tree.some((n) => n.title === '新建文件夹')
+  })
+  const topFolderCountAfter = await page.evaluate(
+    () => (JSON.parse(localStorage.getItem('linknest:mock-bookmarks:v1') ?? '[]')).length,
+  )
+  check('Esc 后节点保留默认标题（不删除）', escKept)
+  check('顶层文件夹确实创建（顶层数 +1）', topFolderCountAfter === topFolderCountBefore + 1, `${topFolderCountBefore} → ${topFolderCountAfter}`)
+
+  // ---- 9.7 能力 G1：删除后选中转移 ----------------------------------------
+  // 右键删除「前端」（bar-dev 第一个子）→ 删除后选中转移到原位置兄弟「后端」。
+  // 画布平移是 transform 实现，原生 scrollIntoView 无效 → 用侧栏定位
+  // （focusNode 经 mind.move 平移画布使 frontend 回到视口）。
+  await page.locator('aside').getByText('前端', { exact: true }).click()
+  await page.waitForTimeout(800)
+  const frontendBox = await page.locator('[data-nodeid="mebar-dev-frontend"]').boundingBox()
+  if (frontendBox) {
+    await page.mouse.click(
+      frontendBox.x + frontendBox.width / 2,
+      frontendBox.y + frontendBox.height / 2,
+      { button: 'right' },
+    )
+    await page.waitForTimeout(400)
+    await page.getByRole('menu').getByText('删除').click()
+    await page.waitForTimeout(400)
+    await page.locator('[data-testid="confirm-dialog-submit"]').click()
+    await page.waitForTimeout(1200)
+  }
+  const focusTransferred = await page.evaluate(() => {
+    const inspector = document.querySelectorAll('aside')[1]
+    return inspector?.innerText.includes('后端')
+  })
+  check('删除后选中转移（原位置兄弟）', focusTransferred)
+
+  // ---- 9.8 能力 H1/H9 + 能力 I：外部 reorder 增量更新 + Ctrl+Z 隔离 -------
+  const reorderInjected = await page.evaluate(async () => {
+    // 保留引用取「被重排父之外」的节点：reorder 会重建 bar-daily 的
+    // children 容器（其子树 DOM 必替换），用 bar 的直接子验证未整树重建。
+    const refEl = document.querySelector('[data-nodeid="mebm-youtube"]')
+    const tree = await window.__lnMockBookmarks.getTree()
+    const findNode = (nodes, id) => {
+      for (const n of nodes) {
+        if (n.id === id) return n
+        if (n.children) {
+          const hit = findNode(n.children, id)
+          if (hit) return hit
+        }
+      }
+      return null
+    }
+    const daily = findNode(tree, 'bar-daily')
+    if (!daily?.children?.length) return { ok: false, why: 'no-children' }
+    if (!refEl) return { ok: false, why: 'no-ref-el' }
+    window.__lnKeepRef2 = refEl
+    const reversed = [...daily.children].reverse().map((c) => c.id)
+    window.__lnReversedOrder = reversed.join(',')
+    window.__lnMockBookmarks.reorderChildren('bar-daily', reversed)
+    return { ok: true, reversed: reversed.join(',') }
+  })
+  await page.waitForTimeout(900)
+  const reorderResult = await page.evaluate(async () => {
+    const findNode = (nodes, id) => {
+      for (const n of nodes) {
+        if (n.id === id) return n
+        if (n.children) {
+          const hit = findNode(n.children, id)
+          if (hit) return hit
+        }
+      }
+      return null
+    }
+    const tree = await window.__lnMockBookmarks.getTree()
+    const daily = findNode(tree, 'bar-daily')
+    return {
+      order: (daily?.children ?? []).map((c) => c.id).join(','),
+      otherKept: !!window.__lnKeepRef2?.isConnected,
+      expected: window.__lnReversedOrder,
+    }
+  })
+  check(
+    '外部 reorder → mock 树顺序更新',
+    reorderInjected?.ok === true && reorderResult.order === reorderResult.expected,
+    `${reorderResult.order} (期望 ${reorderResult.expected}，注入: ${JSON.stringify(reorderInjected)})`,
+  )
+  check(
+    '外部 reorder → 画布增量更新（未整树重建）',
+    reorderInjected?.ok === true && reorderResult.otherKept,
+  )
+
+  // 能力 I：Ctrl+Z 不产生任何效果（ME 撤销栈已隔离，浏览器为唯一事实源）。
+  const undoBefore = await page.evaluate(() => document.querySelectorAll('.me-tpc').length)
+  await page.keyboard.press('Control+z')
+  await page.waitForTimeout(500)
+  const undoAfter = await page.evaluate(() => document.querySelectorAll('.me-tpc').length)
+  check('Ctrl+Z 无效果（撤销时间线已隔离）', undoBefore === undoAfter, `${undoBefore} → ${undoAfter}`)
+
   // ---- 10. 刷新后视图状态恢复（展开 + 主题，能力 D） -----------------------
   // 收起 bar-daily → 等待防抖保存 → 刷新 → 仍收起。
   await page.evaluate(() => {

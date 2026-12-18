@@ -166,6 +166,12 @@ export function mergeDeltas(
     }
   }
 
+  // H1：reordered(id=P) 的 childIds 已含完整最终顺序 → 同窗口内所有
+  // moved 且新父为 P 的事件都是冗余中间态，直接丢弃（避免多余渲染与闪跳）。
+  const reorderedParents = new Set(
+    events.filter((e) => e.type === 'reordered').map((e) => e.id),
+  )
+
   const byKey = new Map<string, PendingEvent>()
   const order: string[] = []
 
@@ -183,6 +189,8 @@ export function mergeDeltas(
     if (removedIds.has(event.id)) continue
 
     if (event.type === 'moved') {
+      // H1：同窗口内该父已被 reordered 覆盖 → moved 冗余，丢弃。
+      if (event.parentId && reorderedParents.has(event.parentId)) continue
       // create → move 合并：保留新建事件并吸收最终位置。
       const createdKey = `created:${event.id}`
       const created = byKey.get(createdKey)

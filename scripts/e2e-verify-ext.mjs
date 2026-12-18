@@ -231,6 +231,48 @@ try {
     check('拖拽源/目标可见', false, '节点未渲染')
   }
 
+  // ---- 5. 删除非空文件夹（真实 chrome.bookmarks.removeTree 链路） ----------
+  // 右键「测试文件夹」（内含 Alpha）→ 删除 → 确认 → getTree 验证递归移除。
+  // 回归：chrome.bookmarks.remove 仅支持空文件夹，非空必须走 removeTree。
+  await page.locator('aside').getByText('测试文件夹', { exact: true }).click()
+  await page.waitForTimeout(600)
+  const folderBox = await page.evaluate(() => {
+    const el = [...document.querySelectorAll('.me-tpc')].find(
+      (e) => e.nodeObj?.topic === '测试文件夹',
+    )
+    if (!el) return null
+    const r = el.getBoundingClientRect()
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+  })
+  if (folderBox) {
+    await page.mouse.click(folderBox.x, folderBox.y, { button: 'right' })
+    await page.waitForTimeout(400)
+    await page.getByRole('menu').getByText('删除').click()
+    await page.waitForTimeout(400)
+    await page.locator('[data-testid="confirm-dialog-submit"]').click()
+    await page.waitForTimeout(1500)
+  }
+  const removedOk = await page.evaluate(async () => {
+    const tree = await chrome.bookmarks.getTree()
+    const findTitle = (nodes, title) => {
+      for (const n of nodes) {
+        if (n.title === title) return true
+        if (n.children && findTitle(n.children, title)) return true
+      }
+      return false
+    }
+    return {
+      folderGone: !findTitle(tree, '测试文件夹'),
+      alphaGone: !findTitle(tree, 'Alpha'),
+      rootKept: findTitle(tree, 'LN 测试根'),
+    }
+  })
+  check(
+    '删除非空文件夹 → removeTree 递归移除（getTree 验证）',
+    removedOk.folderGone && removedOk.alphaGone && removedOk.rootKept,
+    JSON.stringify(removedOk),
+  )
+
   // ---- 5. 截图 -------------------------------------------------------------
   await page.screenshot({ path: join(OUT_DIR, 'verify-ext.png') })
   report.screenshots.push('verify-ext.png')

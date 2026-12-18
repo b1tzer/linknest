@@ -82,14 +82,44 @@ describe('mergeDeltas（防抖窗口合并规则）', () => {
   it('moved / reordered 多次取最后一次；输出按首次出现顺序', async () => {
     const { mergeDeltas } = await import('./bookmark-events')
     const deltas = mergeDeltas([
-      { type: 'moved', id: 'a', parentId: 'f1', index: 0 },
-      { type: 'reordered', id: 'f1', childIds: ['a', 'b'] },
+      { type: 'moved', id: 'a', parentId: 'f2', index: 0 },
       { type: 'moved', id: 'a', parentId: 'f2', index: 1 },
+      { type: 'reordered', id: 'f1', childIds: ['a', 'b'] },
       { type: 'reordered', id: 'f1', childIds: ['b', 'a'] },
     ])
     expect(deltas).toEqual([
       { type: 'moved', id: 'a', parentId: 'f2', index: 1 },
       { type: 'reordered', id: 'f1', childIds: ['b', 'a'] },
+    ])
+  })
+
+  it('H1：reordered(id=P) 覆盖同窗口内所有 moved 且新父为 P', async () => {
+    const { mergeDeltas } = await import('./bookmark-events')
+    const deltas = mergeDeltas([
+      { type: 'moved', id: 'a', parentId: 'f1', index: 0 },
+      { type: 'moved', id: 'b', parentId: 'f1', index: 1 },
+      { type: 'moved', id: 'c', parentId: 'f2', index: 0 },
+      { type: 'reordered', id: 'f1', childIds: ['b', 'a'] },
+    ])
+    // f1 的 moved（a/b）被 reordered 覆盖丢弃；f2 的 moved 保留。
+    expect(deltas).toEqual([
+      { type: 'moved', id: 'c', parentId: 'f2', index: 0 },
+      { type: 'reordered', id: 'f1', childIds: ['b', 'a'] },
+    ])
+  })
+
+  it('H1：reordered 与 create/moved 同窗口 → moved 被覆盖丢弃，create 单独保留', async () => {
+    const { mergeDeltas } = await import('./bookmark-events')
+    const node = bookmark('new', 'New', 'https://new')
+    const deltas = mergeDeltas([
+      { type: 'created', id: 'new', node },
+      { type: 'moved', id: 'new', parentId: 'f1', index: 0 },
+      { type: 'reordered', id: 'f1', childIds: ['new', 'x'] },
+    ])
+    // moved 被 reordered 覆盖 → create 保留原事件（位置以浏览器 create 为准）。
+    expect(deltas).toEqual([
+      { type: 'created', id: 'new', node },
+      { type: 'reordered', id: 'f1', childIds: ['new', 'x'] },
     ])
   })
 

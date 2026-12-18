@@ -7,6 +7,52 @@
 
 ## [未发布]
 
+### 修复
+
+- 真实 Chrome 删除非空文件夹失败：`chrome.bookmarks.remove` 仅支持书签与
+  空文件夹（非空必须用 `removeTree` 递归删除），此前服务层统一走 `remove`
+  导致删非空目录被浏览器拒绝（mock 实现为递归删除，掩盖了该差异）；现已
+  按节点类型路由——非空文件夹走 `removeTree`、书签/空文件夹走 `remove`，
+  mock 同步对齐 Chrome 语义（remove 拒绝非空文件夹），并新增真实扩展
+  e2e 断言「删除非空文件夹 → getTree 验证递归移除」
+
+### 新增（阶段三：画布内联编辑与排序边界收口）
+
+- **能力 F 画布内联新建**：`Tab`（文件夹 → 子文件夹 / 书签 → 同级文件夹 /
+  虚拟根 → 顶层，无选中不拦截保持浏览器焦点切换）、`Shift+Enter`（任意节点
+  → 同级）、双击画布空白（顶层）三入口；键位决策表纯函数
+  `resolveInlineCreatePosition`；「先 create 后编辑」流程——默认标题
+  「新建文件夹」预填全选，Enter 提交重命名（复用现有回滚链路），Esc/空输入
+  保留默认标题（不产生二次删除）；剪贴板 URL 智能建书签（`readClipboardUrl`
+  300ms 超时 + 全部异常静默降级建文件夹，标题 = 主机名）
+- **能力 G 画布删除增强**：删除后选中转移（同下标兄弟 → 父最后孩子 → 父 →
+  级联上溯 → 全空清空；多选/根目录删除清空；`buildDeleteFocusAnchor` /
+  `resolveDeleteFocusTarget` 纯函数）；确认框自动收敛（确认期间目标被外部
+  全删 → removed delta 触发自动关闭）；重入保护（删除执行中 / 内联编辑中
+  Delete 键忽略）
+- **能力 H 排序持久化边界**：H1 合并规则补丁（`reordered(id=P)` 丢弃同窗口
+  `moved` 且新父为 P 的冗余事件）；H2 多选拖拽祖先过滤
+  （`operationToBookmarkChange` 增 roots 参数，选中父子只移动父）；H3 混合
+  批量拒绝文案明确化（`error.moveMixed`）；H4 move 成功按实际执行顺序先行
+  更新内存树（`moveBookmarks` 返回 executed，消除 300ms 回声窗口竞态）；
+  H5 批量部分失败以浏览器为准收敛（`error.movePartial` + 重读回滚）；
+  H9 reorder 陈旧防御（childIds 与内存子集合不一致 → `invalid` 走整树重读）；
+  mock 补 `reorderChildren` 入口供单测/e2e 注入浏览器侧排序
+- **能力 I 撤销时间线隔离**：`allowUndo: false`（ME 不再记录撤销栈，数据变更
+  以浏览器为准，撤销由阶段五命令栈接管）；`clearHistory` 防御调用保留
+  （加载 / 增量应用路径）；e2e 验证 Ctrl+Z 无效果
+- **修复：增量 diff 恒全量重绘**——ME SIDE 布局会给根直接子平衡分配
+  `direction`（0 左 / 1 右），而 `bookmarksToMindElixirData` 构建数据未设置，
+  导致 `diffRefresh` 对根直接子 direction 变化判 resync、全部增量路径退化为
+  整树重建；现已按同一平衡算法在构建数据时同步分配，reorder/created/moved/
+  removed 全部走局部补丁（e2e 验证「外部 reorder 未整树重建」）
+- 键盘监听从画布容器改挂 window（画布节点无 tabindex，点击后焦点常在 body，
+  容器级监听收不到 Tab/Enter；输入控件 / 按钮 / select 聚焦时不拦截）
+- 测试：键位决策表（3×4 全组合）、剪贴板解析（URL / 非 URL / 多行取首行 /
+  协议白名单 / 超时降级 / 权限拒绝 / API 缺失）、删除选中转移 6 规则、
+  H1/H2/H9 单测；e2e 新增 9 项断言（Tab 内联新建三方一致、双击空白 + Esc
+  保留默认标题、删除选中转移、外部 reorder 增量更新、Ctrl+Z 隔离）
+
 ### 新增（阶段二：书签数据层——写操作闭环 + 变更精准响应 + 状态持久化）
 
 - **能力 A 创建**：`chrome.bookmarks.create` 接入（`createBookmark` 服务层，

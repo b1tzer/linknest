@@ -46,8 +46,36 @@ export interface OperationReport {
   bookmarkChange: BookmarkMoveChange | null
 }
 
-/** 选中目标：浏览器书签节点或虚拟根节点（"/"）。 */
-export type SelectionTarget = { bookmarkId: string } | { virtualRoot: true }
+/** 选中目标：浏览器书签节点（含节点类型）或虚拟根节点（"/"）。 */
+export type SelectionTarget =
+  | { bookmarkId: string; kind: 'folder' | 'bookmark' }
+  | { virtualRoot: true }
+
+/** 内联新建的落点（能力 F）。 */
+export type InlineCreatePosition = 'child' | 'sibling' | 'top'
+
+/**
+ * 内联新建键位决策表（纯函数，可单测）：
+ *  - `Tab`：文件夹 → 子文件夹；书签 → 同级文件夹；虚拟根 → 顶层；
+ *    无选中 → null（不拦截，Tab 保持浏览器默认焦点切换）；
+ *  - `Shift+Enter`：任意节点 → 同级文件夹（根目录的同级即顶层）；
+ *    虚拟根 / 无选中 → 顶层；
+ *  - 双击空白 → 顶层。
+ */
+export function resolveInlineCreatePosition(
+  selection: SelectionTarget | undefined,
+  trigger: 'tab' | 'shift-enter' | 'blank',
+): InlineCreatePosition | null {
+  if (trigger === 'blank') return 'top'
+  if (trigger === 'shift-enter') {
+    if (!selection || 'virtualRoot' in selection) return 'top'
+    return 'sibling'
+  }
+  // tab
+  if (!selection) return null
+  if ('virtualRoot' in selection) return 'top'
+  return selection.kind === 'folder' ? 'child' : 'sibling'
+}
 
 /** 节点重命名参数（画布已先行应用，浏览器同步失败时调用 revert 回滚）。 */
 export interface NodeRenameParams {
@@ -73,6 +101,10 @@ export interface EditorControllerCallbacks {
   onContextMenu: (target: { x: number; y: number } & SelectionTarget) => void
   /** 画布平移（右键拖动 / 滚轮边缘滚动），供视图状态节流持久化。 */
   onViewportMove: () => void
+  /** 内联新建（能力 F：Tab / Shift+Enter / 双击空白），position 为落点语义。 */
+  onInlineCreate: (position: InlineCreatePosition) => void
+  /** 当前内存书签树（H2 多选拖拽祖先过滤；移动操作事件时读取）。 */
+  getRoots: () => BookmarkNode[]
 }
 
 /**
@@ -156,6 +188,11 @@ export class EditorController {
     return this.mind?.scaleVal ?? 1
   }
 
+  /** 内联编辑框是否打开（G2 重入保护：编辑中忽略 Delete 键）。 */
+  isRenaming(): boolean {
+    return this.renameEditor !== undefined
+  }
+
   async mount(
     host: HTMLElement,
     theme: CanvasTheme,
@@ -173,7 +210,10 @@ export class EditorController {
       el: container,
       direction: MindElixir.SIDE,
       editable: true,
-      allowUndo: true,
+      // 撤销时间线隔离（能力 I）：浏览器书签是唯一事实源，ME 撤销回退会
+      // 造成「画布回退 ≠ 浏览器已写入」的状态不一致。keypress/toolBar 已关
+      // 本无 undo 入口，这里彻底关闭记录；撤销能力由阶段五自建命令栈接管。
+      allowUndo: false,
       toolBar: false,
       contextMenu: false,
       keypress: false,
@@ -320,6 +360,8 @@ export class EditorController {
     } catch {
       // 折叠/不可见：跳过 DOM 更新。
     }
+    // 撤销基线防御清理（allowUndo:false 下幂等安全）。
+    mind.clearHistory?.()
     return 'applied'
   }
 
@@ -564,8 +606,8 @@ export class EditorController {
     if (this.dblClickHandler && this.innerContainer) {
       this.innerContainer.removeEventListener('dblclick', this.dblClickHandler)
     }
-    if (this.keyDownHandler && this.innerContainer) {
-      this.innerContainer.removeEventListener('keydown', this.keyDownHandler)
+    if (this.keyDownHandler) {
+      window.removeEventListener('keydown', this.keyDownHandler)
     }
     if (this.contextMenuHandler && this.innerContainer) {
       this.innerContainer.removeEventListener('contextmenu', this.contextMenuHandler)
@@ -589,7 +631,10 @@ export class EditorController {
       resolveFavicon: this.resolveFavicon,
       expandedOverride: this.getExpandedState(),
     })
-    return mind.diffRefresh(data) ? 'applied' : 'resynced'
+    const applied = mind.diffRefresh(data)
+    // 撤销基线防御清理（allowUndo:false 下幂等安全）。
+    mind.clearHistory?.()
+    return applied ? 'applied' : 'resynced'
   }
 
   /** 节点是否已在目标父（null=顶层）的目标位置（moved 回声幂等判定）。 */
@@ -617,17 +662,25 @@ export class EditorController {
 
     mind.bus.addListener('selectNodes', (nodes) => {
       const last = nodes[nodes.length - 1]
-      const id = last?.metadata?.bookmarkId
-      if (id) {
-        cb.onSelectionChange({ bookmarkId: id })
-      } else if (last?.metadata?.kind === 'virtual-root') {
+      const meta = last?.metadata
+      if (meta?.bookmarkId) {
+        cb.onSelectionChange({
+          bookmarkId: meta.bookmarkId,
+          kind: meta.kind === 'bookmark' ? 'bookmark' : 'folder',
+        })
+      } else if (meta?.kind === 'virtual-root') {
         cb.onSelectionChange({ virtualRoot: true })
       }
     })
 
     mind.bus.addListener('selectNewNode', (node) => {
-      const id = node.metadata?.bookmarkId
-      if (id) cb.onSelectionChange({ bookmarkId: id })
+      const meta = node.metadata
+      if (meta?.bookmarkId) {
+        cb.onSelectionChange({
+          bookmarkId: meta.bookmarkId,
+          kind: meta.kind === 'bookmark' ? 'bookmark' : 'folder',
+        })
+      }
     })
 
     mind.bus.addListener('unselectNodes', (nodes) => {
@@ -641,8 +694,9 @@ export class EditorController {
     })
 
     mind.bus.addListener('operation', (operation) => {
+      // H2：多选拖拽祖先过滤（传入当前内存树）。
       const bookmarkChange = operation.name.startsWith('moveNodes')
-        ? operationToBookmarkChange(operation)
+        ? operationToBookmarkChange(operation, cb.getRoots())
         : null
       cb.onOperation({ operation, bookmarkChange })
     })
@@ -704,8 +758,20 @@ export class EditorController {
     this.dblClickHandler = (event) => {
       const target = event.target as HTMLElement | null
       if (target?.closest?.('.ln-rename-input')) return
+      // 能力 F：双击空白 → 顶层新建文件夹（编辑中防连击忽略）。
       const tpc = target?.closest?.('.me-tpc')
-      if (!tpc) return
+      const epd = target?.closest?.('.me-epd')
+      if (!tpc && !epd) {
+        if (this.renameEditor) return
+        if (event.button === 2) return // 右键平移未结束时忽略。
+        const position = resolveInlineCreatePosition(
+          this.callbacks?.getSelectedTarget(),
+          'blank',
+        )
+        if (position) this.callbacks?.onInlineCreate(position)
+        return
+      }
+      if (!tpc || epd) return
       const node = (tpc as { nodeObj?: NodeObj<LinknestNodeMeta> }).nodeObj
       // "/" 展示形态的根节点（虚拟根与空标题画布根）双击不弹编辑窗。
       if (!canRenameNode(node)) return
@@ -714,16 +780,40 @@ export class EditorController {
     container.addEventListener('dblclick', this.dblClickHandler)
 
     this.keyDownHandler = (event) => {
-      if (event.key !== 'Enter') return
       const target = event.target as HTMLElement | null
-      if (!target || target.tagName === 'INPUT' || target.closest?.('.ln-rename-input')) return
+      if (!target) return
+      // 焦点在输入控件/交互元素上时不拦截（对话框 Enter 提交、按钮激活、
+      // select 展开等保持原生行为）；覆盖自建重命名输入框。
+      if (
+        target.closest?.('input, textarea, select, button, [role="button"], [contenteditable]') ||
+        target.isContentEditable
+      ) {
+        return
+      }
+
+      // 能力 F：Tab / Shift+Enter 内联新建。
+      if (event.key === 'Tab' || (event.key === 'Enter' && event.shiftKey)) {
+        if (this.renameEditor) return
+        const position = resolveInlineCreatePosition(
+          this.callbacks?.getSelectedTarget(),
+          event.key === 'Tab' ? 'tab' : 'shift-enter',
+        )
+        if (!position) return
+        event.preventDefault()
+        this.callbacks?.onInlineCreate(position)
+        return
+      }
+
+      if (event.key !== 'Enter') return
       if (this.renameEditor) return
       const selected = this.callbacks?.getSelectedTarget()
       if (selected && 'bookmarkId' in selected && selected.bookmarkId) {
         this.startRename(selected.bookmarkId)
       }
     }
-    container.addEventListener('keydown', this.keyDownHandler)
+    // window 级挂载：画布节点无 tabindex，点击后焦点常在 body，
+    // 容器级监听收不到按键（Tab/Enter 内联操作会失效）。
+    window.addEventListener('keydown', this.keyDownHandler)
 
     // 右键菜单：命中节点 → 阻止浏览器默认菜单并回调（空白处保留 ME 右键平移）。
     this.contextMenuHandler = (event) => {
@@ -739,7 +829,12 @@ export class EditorController {
         y: event.clientY,
         ...(meta.kind === 'virtual-root'
           ? { virtualRoot: true }
-          : { bookmarkId: meta.bookmarkId as string }),
+          : {
+              bookmarkId: meta.bookmarkId as string,
+              kind: (meta.kind === 'bookmark' ? 'bookmark' : 'folder') as
+                | 'folder'
+                | 'bookmark',
+            }),
       })
     }
     container.addEventListener('contextmenu', this.contextMenuHandler)

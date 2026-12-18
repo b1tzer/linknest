@@ -170,6 +170,24 @@ export function bookmarksToMindElixirData(
     }),
   }
 
+  // ME 的 SIDE 布局会给根直接子平衡分配 direction（0=左 / 1=右，见 ME
+  // 源码 layout 中 `n.direction === 0 ? e+=1 : ...`），且 diffRefresh 对
+  // 「根直接子的 direction 变化」判 resync（整树重建）——构建数据时按
+  // 同一平衡算法同步分配，保证增量 diff 走局部补丁而非全量重绘。
+  let leftCount = 0
+  let rightCount = 0
+  for (const child of virtualRoot.children ?? []) {
+    if (child.direction === 0) leftCount += 1
+    else if (child.direction === 1) rightCount += 1
+    else if (leftCount <= rightCount) {
+      child.direction = 0
+      leftCount += 1
+    } else {
+      child.direction = 1
+      rightCount += 1
+    }
+  }
+
   return { nodeData: virtualRoot }
 }
 
@@ -263,9 +281,15 @@ export interface BookmarkMoveChange {
  *
  * 注意：ME 完成数据层移动后才会触发 operation 事件，此时 destination 的
  * 子树/父节点已反映最新树，可直接据此计算新 parentId 与 index。
+ *
+ * @param operation ME operation 事件
+ * @param roots 当前内存书签树（可选）。提供时执行 H2 祖先过滤：选中集含
+ *  「父文件夹 + 其后代」时只移动最顶层选中项（移动父即带动整棵子树，
+ *  逐个 move 会造成重复移动/位置错乱）。
  */
 export function operationToBookmarkChange(
   operation: Operation,
+  roots?: BookmarkNode[],
 ): BookmarkMoveChange | null {
   if (
     operation.name !== 'moveNodesIn' &&
@@ -277,10 +301,32 @@ export function operationToBookmarkChange(
 
   const target = Array.isArray(operation.target) ? operation.target : [operation.target]
   if (target.length === 0) return null
-  const ids = target
+  let ids = target
     .map((t) => t.metadata?.bookmarkId)
     .filter((id): id is string => typeof id === 'string' && id !== VIRTUAL_ROOT_ID)
   if (ids.length === 0) return null
+
+  // H2：祖先过滤（与删除同算法：其祖先也在集合中的节点不参与 move）。
+  if (roots && ids.length > 1) {
+    const idSet = new Set(ids)
+    const parentOf = new Map<string, string | undefined>()
+    const walk = (list: BookmarkNode[]) => {
+      for (const node of list) {
+        parentOf.set(node.id, node.parentId)
+        if (node.children) walk(node.children)
+      }
+    }
+    walk(roots)
+    ids = ids.filter((id) => {
+      let ancestor = parentOf.get(id)
+      while (ancestor !== undefined) {
+        if (idSet.has(ancestor)) return false
+        ancestor = parentOf.get(ancestor)
+      }
+      return true
+    })
+    if (ids.length === 0) return null
+  }
 
   const destination = operation.destination
   const destinationId = destination?.metadata?.bookmarkId

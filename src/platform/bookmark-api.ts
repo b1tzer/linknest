@@ -67,8 +67,18 @@ export interface BrowserBookmarkApi {
    */
   create(input: BookmarkCreateArg): Promise<BookmarkNode>
 
-  /** 删除书签/文件夹（能力 B）。不存在或已被删 → reject（含 not found 信息）。 */
+  /**
+   * 删除书签或空文件夹（能力 B）。
+   * Chrome 语义：非空文件夹必须走 removeTree，remove 会拒绝。
+   * 不存在或已被删 → reject（含 not found 信息）。
+   */
   remove(id: string): Promise<void>
+
+  /**
+   * 递归删除书签文件夹（含全部后代）。
+   * 不存在或已被删 → reject（含 not found 信息）。
+   */
+  removeTree(id: string): Promise<void>
 
   onCreated: BookmarkEventLike<[id: string, node: BookmarkNode]>
   onRemoved: BookmarkEventLike<[id: string, removeInfo: BookmarkRemovedInfo]>

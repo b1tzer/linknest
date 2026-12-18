@@ -302,6 +302,38 @@ describe('bookmark-service（删除书签/文件夹，能力 B）', () => {
     const { findBookmarkById } = await import('./bookmark-service')
     expect(findBookmarkById(tree, 'work')).toBeUndefined()
   })
+
+  it('Chrome 语义对齐：mock remove 拒绝非空文件夹，removeTree 递归删除', async () => {
+    const { getMockBookmarkApi } = await import('../../platform/browser')
+    const api = getMockBookmarkApi()!
+    await expect(api.remove('bar-dev')).rejects.toThrow('non-empty folder')
+    await api.removeTree('bar-dev')
+    const tree = await loadTree()
+    const { findBookmarkById } = await import('./bookmark-service')
+    expect(findBookmarkById(tree, 'bar-dev')).toBeUndefined()
+  })
+
+  it('服务层路由：非空文件夹 → removeTree；书签 → remove；空文件夹 → remove', async () => {
+    const { getMockBookmarkApi } = await import('../../platform/browser')
+    const api = getMockBookmarkApi()!
+    const remove = vi.spyOn(api, 'remove')
+    const removeTree = vi.spyOn(api, 'removeTree')
+    const { removeBookmarks } = await import('./bookmark-service')
+
+    await removeBookmarks(['bm-github']) // 书签
+    expect(remove).toHaveBeenCalledWith('bm-github')
+    expect(removeTree).not.toHaveBeenCalled()
+    remove.mockClear()
+
+    await removeBookmarks(['bar-empty']) // 空文件夹
+    expect(remove).toHaveBeenCalledWith('bar-empty')
+    expect(removeTree).not.toHaveBeenCalled()
+    remove.mockClear()
+
+    await removeBookmarks(['bar-dev']) // 非空文件夹
+    expect(removeTree).toHaveBeenCalledWith('bar-dev')
+    expect(remove).not.toHaveBeenCalled()
+  })
 })
 
 describe('applyDeltaToTree（增量树应用：纯函数 + 幂等，能力 C）', () => {
@@ -424,9 +456,144 @@ describe('applyDeltaToTree（增量树应用：纯函数 + 幂等，能力 C）'
     expect(echo.result).toBe('noop')
   })
 
+  it('reordered（H9 陈旧防御）：childIds 与内存子集合不一致 → invalid', async () => {
+    const { applyDeltaToTree } = await import('./bookmark-service')
+    const roots = buildRoots()
+    // 少一个子 id。
+    const missing = applyDeltaToTree(roots, {
+      type: 'reordered',
+      id: 'bar',
+      childIds: ['bm-a'],
+    })
+    expect(missing.result).toBe('invalid')
+    // 多一个未知 id。
+    const extra = applyDeltaToTree(roots, {
+      type: 'reordered',
+      id: 'bar',
+      childIds: ['bm-a', 'bm-b', 'ghost'],
+    })
+    expect(extra.result).toBe('invalid')
+    // 含未知 id（数量相同）。
+    const swapped = applyDeltaToTree(roots, {
+      type: 'reordered',
+      id: 'bar',
+      childIds: ['bm-a', 'ghost'],
+    })
+    expect(swapped.result).toBe('invalid')
+  })
+
   it('invalidate → invalid（整树重读兜底）', async () => {
     const { applyDeltaToTree } = await import('./bookmark-service')
     const outcome = applyDeltaToTree(buildRoots(), { type: 'invalidate' })
     expect(outcome.result).toBe('invalid')
+  })
+})
+
+describe('删除选中转移（能力 G1：纯函数规则）', () => {
+  function tree(): BookmarkNode[] {
+    return [
+      {
+        id: 'bar',
+        title: '书签栏',
+        parentId: undefined,
+        index: 0,
+        children: [
+          { id: 'f', title: 'F', parentId: 'bar', index: 0, children: [
+            { id: 'a', title: 'A', url: 'https://a', parentId: 'f', index: 0 },
+            { id: 'b', title: 'B', url: 'https://b', parentId: 'f', index: 1 },
+            { id: 'c', title: 'C', url: 'https://c', parentId: 'f', index: 2 },
+          ] },
+        ],
+      },
+      { id: 'other', title: '其他', parentId: undefined, index: 1, children: [] },
+    ]
+  }
+
+  it('锚点：单选中非根目录 → 链首层为 (父, index)；多选/根目录/不存在 → null', async () => {
+    const { buildDeleteFocusAnchor } = await import('./bookmark-service')
+    expect(buildDeleteFocusAnchor(tree(), ['a'])?.chain[0]).toEqual({ id: 'f', index: 0 })
+    expect(buildDeleteFocusAnchor(tree(), ['a', 'b'])).toBeNull()
+    expect(buildDeleteFocusAnchor(tree(), ['bar'])).toBeNull() // 根目录
+    expect(buildDeleteFocusAnchor(tree(), ['ghost'])).toBeNull()
+  })
+
+  it('规则 1：同下标兄弟（删除中间节点 → 原位置的节点）', async () => {
+    const { buildDeleteFocusAnchor, resolveDeleteFocusTarget, applyDeltaToTree } =
+      await import('./bookmark-service')
+    const roots = tree()
+    const anchor = buildDeleteFocusAnchor(roots, ['b'])!
+    const after = applyDeltaToTree(roots, {
+      type: 'removed',
+      id: 'b',
+      node: { id: 'b', title: 'B', url: 'https://b' },
+    }).roots
+    expect(resolveDeleteFocusTarget(after, anchor)).toBe('c')
+  })
+
+  it('规则 2：删的是末尾 → 原父最后一个孩子', async () => {
+    const { buildDeleteFocusAnchor, resolveDeleteFocusTarget, applyDeltaToTree } =
+      await import('./bookmark-service')
+    const roots = tree()
+    const anchor = buildDeleteFocusAnchor(roots, ['c'])!
+    const after = applyDeltaToTree(roots, {
+      type: 'removed',
+      id: 'c',
+      node: { id: 'c', title: 'C', url: 'https://c' },
+    }).roots
+    expect(resolveDeleteFocusTarget(after, anchor)).toBe('b')
+  })
+
+  it('规则 3：无兄弟（删光父的孩子）→ 父节点', async () => {
+    const { buildDeleteFocusAnchor, resolveDeleteFocusTarget, applyDeltaToTree } =
+      await import('./bookmark-service')
+    const roots = [
+      {
+        id: 'bar',
+        title: '书签栏',
+        parentId: undefined,
+        index: 0,
+        children: [{ id: 'only', title: 'Only', url: 'https://only', parentId: 'bar', index: 0 }],
+      },
+    ]
+    const anchor = buildDeleteFocusAnchor(roots, ['only'])!
+    const after = applyDeltaToTree(roots, {
+      type: 'removed',
+      id: 'only',
+      node: { id: 'only', title: 'Only', url: 'https://only' },
+    }).roots
+    expect(resolveDeleteFocusTarget(after, anchor)).toBe('bar')
+  })
+
+  it('规则 4：父也被删（并发/级联）→ 上溯到存活祖先的同位兄弟', async () => {
+    const { buildDeleteFocusAnchor, resolveDeleteFocusTarget } = await import(
+      './bookmark-service'
+    )
+    const roots = tree()
+    // 锚点基于删除前树；删除后树中父 f 已不在（外部并发删除）。
+    const anchor = buildDeleteFocusAnchor(roots, ['b'])!
+    const after = [
+      {
+        id: 'bar',
+        title: '书签栏',
+        parentId: undefined,
+        index: 0,
+        children: [
+          { id: 'x', title: 'X', parentId: 'bar', index: 0, children: [] },
+          { id: 'y', title: 'Y', parentId: 'bar', index: 1, children: [] },
+        ],
+      },
+      { id: 'other', title: '其他', parentId: undefined, index: 1, children: [] },
+    ]
+    // 链：b 在 f 中 index1；f 在 bar 中 index0。f 已删 → 上溯到 bar 的 index0 同位 → x。
+    expect(resolveDeleteFocusTarget(after, anchor)).toBe('x')
+  })
+
+  it('规则 5：全部删光（顶层空）→ null', async () => {
+    const { buildDeleteFocusAnchor, resolveDeleteFocusTarget } = await import(
+      './bookmark-service'
+    )
+    const roots = tree()
+    const anchor = buildDeleteFocusAnchor(roots, ['b'])!
+    expect(resolveDeleteFocusTarget([], anchor)).toBeNull()
   })
 })

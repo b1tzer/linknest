@@ -53,6 +53,8 @@ export interface MockBookmarkApi extends BrowserBookmarkApi {
   emitChildrenReordered(id: string, reorderInfo: BookmarkReorderInfo): void
   emitImportBegan(): void
   emitImportEnded(): void
+  /** 模拟浏览器书签管理器排序：重排 id 的子节点并派发 onChildrenReordered。 */
+  reorderChildren(id: string, childIds: string[]): void
 }
 
 /** 生成演示书签树（多根、多层级、含空文件夹与深层目录）。 */
@@ -240,6 +242,25 @@ export function createMockBookmarkApi(): MockBookmarkApi {
   const onImportBegan = new SimpleEvent<[]>()
   const onImportEnded = new SimpleEvent<[]>()
 
+  /** remove / removeTree 的公共执行体：子树摘除 + 事件 + 持久化。 */
+  const removeNodeAndFire = async (id: string) => {
+    const node = findInTree(tree, id)
+    if (!node) throw new Error(`No bookmark node with id: ${id}`)
+    const parentId = node.parentId
+    const index = node.index ?? 0
+    const siblings = siblingsOf(tree, parentId)
+    if (!siblings) throw new Error(`Invalid source parent: ${parentId}`)
+    const [removed] = siblings.splice(index, 1)
+    if (!removed || removed.id !== id) throw new Error(`Bookmark not found at expected index: ${id}`)
+    tree = normalizeTree(tree)
+    persistTree(tree)
+    onRemoved.fire(id, {
+      parentId: parentId ?? '',
+      index,
+      node: JSON.parse(JSON.stringify(removed)) as BookmarkNode,
+    })
+  }
+
   const api: MockBookmarkApi = {
     _mock: true,
     getTree: () => Promise.resolve(JSON.parse(JSON.stringify(tree))),
@@ -314,24 +335,22 @@ export function createMockBookmarkApi(): MockBookmarkApi {
       onCreated.fire(created.id, JSON.parse(JSON.stringify(created)) as BookmarkNode)
       return JSON.parse(JSON.stringify(created)) as BookmarkNode
     },
-    // 模拟 chrome.bookmarks.remove：子树摘除、派发 onRemoved（携带完整子树
+    // 模拟 chrome.bookmarks.remove：仅支持书签与空文件夹（Chrome 语义，
+    // 非空文件夹拒绝，必须走 removeTree）。派发 onRemoved（携带完整子树
     // 快照，与真实浏览器一致）、持久化。不存在时 reject（not found）。
     remove: async (id) => {
       const node = findInTree(tree, id)
       if (!node) throw new Error(`No bookmark node with id: ${id}`)
-      const parentId = node.parentId
-      const index = node.index ?? 0
-      const siblings = siblingsOf(tree, parentId)
-      if (!siblings) throw new Error(`Invalid source parent: ${parentId}`)
-      const [removed] = siblings.splice(index, 1)
-      if (!removed || removed.id !== id) throw new Error(`Bookmark not found at expected index: ${id}`)
-      tree = normalizeTree(tree)
-      persistTree(tree)
-      onRemoved.fire(id, {
-        parentId: parentId ?? '',
-        index,
-        node: JSON.parse(JSON.stringify(removed)) as BookmarkNode,
-      })
+      if (node.children && node.children.length > 0) {
+        throw new Error('Cannot remove a non-empty folder. Use removeTree() instead.')
+      }
+      await removeNodeAndFire(id)
+    },
+    // 模拟 chrome.bookmarks.removeTree：递归删除文件夹（含全部后代）。
+    removeTree: async (id) => {
+      const node = findInTree(tree, id)
+      if (!node) throw new Error(`No bookmark node with id: ${id}`)
+      await removeNodeAndFire(id)
     },
     onCreated,
     onRemoved,
@@ -356,6 +375,25 @@ export function createMockBookmarkApi(): MockBookmarkApi {
     emitChildrenReordered: (id, reorderInfo) => onChildrenReordered.fire(id, reorderInfo),
     emitImportBegan: () => onImportBegan.fire(),
     emitImportEnded: () => onImportEnded.fire(),
+    // 模拟浏览器书签管理器排序：完整重排 + 派发 onChildrenReordered。
+    reorderChildren(id, childIds) {
+      const node = findInTree(tree, id)
+      if (!node?.children) throw new Error(`No folder node with id: ${id}`)
+      const byId = new Map(node.children.map((c) => [c.id, c]))
+      if (childIds.length !== node.children.length) {
+        throw new Error('childIds must cover all children')
+      }
+      const ordered: BookmarkNode[] = []
+      for (const childId of childIds) {
+        const child = byId.get(childId)
+        if (!child) throw new Error(`No child with id: ${childId}`)
+        ordered.push(child)
+      }
+      node.children = ordered
+      tree = normalizeTree(tree)
+      persistTree(tree)
+      onChildrenReordered.fire(id, { childIds: [...childIds] })
+    },
   }
   // e2e 验证用：暴露 mock 实例以注入外部事件（验证增量响应链路）。
   ;(globalThis as Record<string, unknown>).__lnMockBookmarks = api

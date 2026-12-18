@@ -14,10 +14,12 @@ import type { MessageKey } from '../../i18n/messages'
 import {
   EditorController,
   type CanvasTheme,
+  type InlineCreatePosition,
   type SelectionTarget,
 } from '../../features/editor/editor-controller'
 import {
   applyDeltaToTree,
+  buildDeleteFocusAnchor,
   countDescendantBookmarks,
   createBookmark,
   findBookmarkById,
@@ -26,8 +28,10 @@ import {
   loadBookmarkTree,
   moveBookmarks,
   removeBookmarks,
+  resolveDeleteFocusTarget,
   updateBookmarkTitle,
 } from '../../features/bookmarks/bookmark-service'
+import { readClipboardUrl, urlToHost } from '../../features/bookmarks/clipboard'
 import { subscribeBookmarkEvents } from '../../features/bookmarks/bookmark-events'
 import type { BookmarkDelta } from '../../features/bookmarks/bookmark-events'
 import { detectEnvironment, isMockEnvironment } from '../../platform/browser'
@@ -70,6 +74,15 @@ export function EditorPage() {
   const [deleteBusy, setDeleteBusy] = useState(false)
   const [contextMenu, setContextMenu] = useState<ContextMenuTarget | null>(null)
   const viewStateTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  /** deleteSession 镜像（G2：事件链路无闭包访问 React state，用 ref 读取最新值）。 */
+  const deleteSessionRef = useRef<DeleteSessionState | null>(null)
+  const setDeleteSessionSynced = useCallback((updater: DeleteSessionState | null | ((prev: DeleteSessionState | null) => DeleteSessionState | null)) => {
+    setDeleteSession((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater
+      deleteSessionRef.current = next
+      return next
+    })
+  }, [])
   /** 初始化基线：theme/locale 恢复到该值后不写回 settings（避免覆盖 system 语义）。 */
   const initTheme = useRef<'light' | 'dark' | null>(null)
   const initLocale = useRef<'zh-CN' | 'en' | null>(null)
@@ -246,6 +259,12 @@ export function EditorPage() {
           const removedIds = new Set(flattenBookmarks([delta.node]).map((n) => n.id))
           getMetadataStore().deleteMany([...removedIds])
           getViewStateStore().filterDeleted(removedIds)
+
+          // G2 确认框自动收敛：确认会话中的目标已全部被外部删除 → 关闭。
+          const session = deleteSessionRef.current
+          if (session && session.ids.every((id) => removedIds.has(id))) {
+            setDeleteSessionSynced(null)
+          }
         }
 
         // ② 内存树应用（校验失败 → 降级 ③）。
@@ -267,7 +286,71 @@ export function EditorPage() {
         if (canvasResult === 'resynced') reconcileStorage(outcome.roots)
       }
     },
-    [reload, reconcileStorage],
+    [reload, reconcileStorage, setDeleteSessionSynced],
+  )
+
+  // ---- 能力 F：内联新建（先 create 后编辑，剪贴板 URL 智能建书签） --------
+  const handleInlineCreate = useCallback(
+    async (position: InlineCreatePosition) => {
+      const state = useEditorStore.getState()
+      const selected = state.selectedNode
+      const roots = state.roots
+
+      // 落点：child → 选中文件夹内末尾；sibling → 选中节点同级后方
+      // （根目录的同级即顶层）；top → 顶层。
+      let parentId: string | undefined
+      let index: number | undefined
+      if (position === 'child') {
+        parentId = selected?.id
+      } else if (position === 'sibling') {
+        const node =
+          selected && selected.kind !== 'virtual-root'
+            ? findBookmarkById(roots, selected.id)
+            : undefined
+        parentId = node?.parentId
+        index = node ? (node.index ?? 0) + 1 : undefined
+      }
+
+      // §1.4 剪贴板 URL 智能建书签（全部异常静默降级为建文件夹）。
+      const clip = await readClipboardUrl()
+      try {
+        const node = clip
+          ? await createBookmark({ parentId, index, title: urlToHost(clip), url: clip })
+          : await createBookmark({ parentId, index, title: t('create.inlineDefault') })
+        // 先行更新内存树 + 画布增量（复用能力 A 回声幂等链路）。
+        const current = useEditorStore.getState()
+        const outcome = applyDeltaToTree(current.roots, {
+          type: 'created',
+          id: node.id,
+          node,
+        })
+        if (outcome.result === 'applied') {
+          current.setRoots(outcome.roots)
+          controllerRef.current?.applyDelta({ type: 'created', id: node.id, node }, outcome.roots)
+        }
+        // 展开父路径 + 选中 → 进入内联编辑（默认标题预填并全选）。
+        controllerRef.current?.focusNode(node.id)
+        controllerRef.current?.startRename(node.id)
+        useEditorStore.getState().setLastOperation({
+          kind: 'create',
+          at: Date.now(),
+          createTitle: node.title,
+        })
+      } catch (error) {
+        console.error('[linknest] inline create failed:', error)
+        const message = error instanceof Error ? error.message : String(error)
+        if (isBookmarkNotFoundError(error)) {
+          // §1.3.1：选中节点刚被外部删除 → 提示 + 整树重读。
+          useEditorStore.getState().setNotice('create.failedParentGone')
+          void reload()
+        } else {
+          useEditorStore.getState().setNotice(
+            /managed|unmodifiable/i.test(message) ? 'create.failedManaged' : 'create.failed',
+          )
+        }
+      }
+    },
+    [reload, t],
   )
 
   // ---- 控制器挂载 -------------------------------------------------------
@@ -323,8 +406,9 @@ export function EditorPage() {
         if (!selected) return undefined
         return selected.kind === 'virtual-root'
           ? { virtualRoot: true }
-          : { bookmarkId: selected.id }
+          : { bookmarkId: selected.id, kind: selected.kind }
       },
+      getRoots: () => useEditorStore.getState().roots,
       onSelectionChange: applySelection,
       onOperation: (report) => {
         useEditorStore
@@ -337,8 +421,7 @@ export function EditorPage() {
           saveViewStateSoon()
         }
 
-        // 拖拽 → 同步浏览器书签（move）。成功经 onMoved 广播 → 增量链路
-        // 应用（回声幂等）；失败重载画布回滚 + 明确提示。
+        // 拖拽 → 同步浏览器书签（move）。
         const { bookmarkChange } = report
         if (!bookmarkChange) return
         const specs = bookmarkChange.ids.map((id, k) => ({
@@ -350,7 +433,26 @@ export function EditorPage() {
           .getState()
           .setLastOperation({ kind: 'mind', at: Date.now(), report, moveSyncState: 'pending' })
         void moveBookmarks(specs)
-          .then(() => {
+          .then((executed) => {
+            // H4：move 成功后按实际执行顺序先行更新内存树（与 create/remove
+            // 先行更新策略统一，消除 300ms 回声窗口竞态；回声到达即 noop）。
+            let roots = useEditorStore.getState().roots
+            for (const spec of executed) {
+              const state = useEditorStore.getState()
+              const outcome = applyDeltaToTree(roots, {
+                type: 'moved',
+                id: spec.id,
+                parentId: spec.parentId,
+                index: spec.index,
+              })
+              if (outcome.result !== 'applied') continue
+              roots = outcome.roots
+              state.setRoots(roots)
+              controllerRef.current?.applyDelta(
+                { type: 'moved', id: spec.id, parentId: spec.parentId, index: spec.index },
+                roots,
+              )
+            }
             useEditorStore.getState().setLastOperation({
               kind: 'mind',
               at: Date.now(),
@@ -360,15 +462,23 @@ export function EditorPage() {
           })
           .catch((error) => {
             console.error('[linknest] move bookmarks failed:', error)
+            const message = error instanceof Error ? error.message : String(error)
             useEditorStore.getState().setLastOperation({
               kind: 'mind',
               at: Date.now(),
               report,
               moveSyncState: 'failed',
             })
-            useEditorStore.getState().setNotice('error.moveFailed')
+            // H3：混合批量（同级重排 + 跨父）拒绝 → 明确提示；
+            // H5：其余失败（含批量部分失败）→ 以浏览器为准收敛提示。
+            useEditorStore
+              .getState()
+              .setNotice(/mixed/i.test(message) ? 'error.moveMixed' : 'error.movePartial')
             void reload()
           })
+      },
+      onInlineCreate: (position) => {
+        void handleInlineCreate(position)
       },
       onZoom: (zoom) => {
         useEditorStore.getState().setZoom(zoom)
@@ -419,7 +529,7 @@ export function EditorPage() {
       controller.destroy()
       controllerRef.current = null
     }
-  }, [reload, saveViewStateSoon])
+  }, [reload, saveViewStateSoon, handleInlineCreate])
 
   useEffect(() => {
     void reload()
@@ -619,9 +729,11 @@ export function EditorPage() {
   const executeDelete = useCallback(
     async (ids: string[]) => {
       setDeleteBusy(true)
+      // G1：删除前记录选中转移锚点（仅单选中且非根目录）。
+      const anchor = buildDeleteFocusAnchor(useEditorStore.getState().roots, ids)
       try {
         const { removedIds } = await removeBookmarks(ids)
-        setDeleteSession(null)
+        setDeleteSessionSynced(null)
         // 先行更新内存树（回声事件幂等基础；元数据清理统一走 onRemoved 事件）。
         let roots = useEditorStore.getState().roots
         for (const id of removedIds) {
@@ -634,6 +746,20 @@ export function EditorPage() {
           state.setRoots(roots)
           controllerRef.current?.applyDelta({ type: 'removed', id, node }, roots)
         }
+        // G1：删除后按新树解析转移目标并选中（不展开、不居中；失败静默）。
+        if (anchor) {
+          const nextFocusId = resolveDeleteFocusTarget(
+            useEditorStore.getState().roots,
+            anchor,
+          )
+          if (nextFocusId) {
+            controllerRef.current?.focusNode(nextFocusId, {
+              expandAncestors: false,
+              expandTarget: false,
+              center: false,
+            })
+          }
+        }
         useEditorStore.getState().setLastOperation({
           kind: 'remove',
           at: Date.now(),
@@ -641,7 +767,7 @@ export function EditorPage() {
         })
       } catch (error) {
         console.error('[linknest] remove bookmarks failed:', error)
-        setDeleteSession(null)
+        setDeleteSessionSynced(null)
         const message = error instanceof Error ? error.message : String(error)
         useEditorStore.getState().setNotice(
           /managed|unmodifiable/i.test(message) ? 'delete.failedManaged' : 'delete.failed',
@@ -650,12 +776,13 @@ export function EditorPage() {
         setDeleteBusy(false)
       }
     },
-    [],
+    [setDeleteSessionSynced],
   )
 
   /** 分级确认构建（设计 2.2：单书签轻量 / 文件夹子树统计 / 根目录强确认 / 多选合并）。 */
   const requestDelete = useCallback(
     (ids: string[]) => {
+      if (deleteBusy) return // G2 重入保护：删除执行中忽略新的删除请求。
       const state = useEditorStore.getState()
       const roots = state.roots
       // 祖先过滤：其祖先也在 ids 中的节点不删（与 removeBookmarks 同一算法）。
@@ -740,12 +867,13 @@ export function EditorPage() {
           neverAsk: false,
         }
       }
-      setDeleteSession(session)
+      setDeleteSessionSynced(session)
     },
-    [executeDelete, t],
+    [deleteBusy, executeDelete, setDeleteSessionSynced, t],
   )
 
-  // 键盘删除：Delete / Backspace（输入框焦点与对话框打开时忽略；根目录防误触）。
+  // 键盘删除：Delete / Backspace（输入框焦点、对话框、删除执行中与内联编辑
+  // 打开时忽略；根目录防误触）。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Delete' && event.key !== 'Backspace') return
@@ -754,7 +882,8 @@ export function EditorPage() {
       if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
         return
       }
-      if (createDialog || deleteSession || contextMenu) return
+      if (createDialog || deleteSession || contextMenu || deleteBusy) return
+      if (controllerRef.current?.isRenaming()) return // G2：内联编辑中防误删。
       const state = useEditorStore.getState()
       const selected = state.selectedNode
       if (!selected || selected.kind === 'virtual-root') return
@@ -765,7 +894,7 @@ export function EditorPage() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [createDialog, deleteSession, contextMenu, requestDelete])
+  }, [createDialog, deleteSession, contextMenu, deleteBusy, requestDelete])
 
   return (
     <div className="flex h-screen w-screen flex-col bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -860,9 +989,9 @@ export function EditorPage() {
           defaultNeverAsk={deleteSession.neverAsk}
           busy={deleteBusy}
           onNeverAskChange={(checked) =>
-            setDeleteSession((prev) => (prev ? { ...prev, neverAsk: checked } : prev))
+            setDeleteSessionSynced((prev) => (prev ? { ...prev, neverAsk: checked } : prev))
           }
-          onCancel={() => setDeleteSession(null)}
+          onCancel={() => setDeleteSessionSynced(null)}
           onConfirm={() => {
             if (deleteSession.neverAsk) {
               getSettingsStore().update({ confirmDeleteBookmark: false })

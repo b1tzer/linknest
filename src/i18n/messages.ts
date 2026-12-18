@@ -61,6 +61,7 @@ const zhCN = {
   'create.failedParentGone': '创建失败，目标位置已变化',
   'create.failedManaged': '该位置由您的组织管理，无法创建',
   'create.failed': '创建失败',
+  'create.inlineDefault': '新建文件夹',
 
   // 右键菜单（能力 A / B；落点语义不写入文案，由菜单项区分）
   'menu.newBookmark': '新建书签',
@@ -118,6 +119,8 @@ const zhCN = {
   'error.reload': '重试',
   'error.renameFailed': '重命名失败（浏览器操作未成功），已恢复原名',
   'error.moveFailed': '移动失败（浏览器操作未成功），画布已还原',
+  'error.moveMixed': '包含同级重排与跨文件夹移动的混合选择暂不支持，请分开拖动',
+  'error.movePartial': '移动未完全完成，画布已还原为浏览器当前状态',
 
   // 存储（能力 D）
   'storage.quota': '存储空间不足，部分设置可能不会保留',
@@ -180,6 +183,7 @@ const en: Record<MessageKey, string> = {
   'create.failedParentGone': 'Create failed — the target location has changed',
   'create.failedManaged': 'This location is managed by your organization and cannot be modified',
   'create.failed': 'Create failed',
+  'create.inlineDefault': 'New folder',
 
   'menu.newBookmark': 'New bookmark',
   'menu.newFolder': 'New folder',
@@ -233,6 +237,8 @@ const en: Record<MessageKey, string> = {
   'error.reload': 'Retry',
   'error.renameFailed': 'Rename failed (browser operation failed), original name restored',
   'error.moveFailed': 'Move failed (browser operation failed), canvas restored',
+  'error.moveMixed': 'Mixed selection (reorder + cross-folder move) is not supported yet — please drag them separately',
+  'error.movePartial': 'Move did not complete — canvas restored to the browser\'s current state',
 
   'storage.quota': 'Storage quota exceeded — some settings may not be saved',
 

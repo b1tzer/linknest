@@ -6,9 +6,48 @@
 
 **核心原则：浏览器原生书签是唯一事实数据源，Linknest 只提供更好的可视化管理体验。**
 
-当前进度：**阶段二（书签数据层：写操作闭环 + 变更精准响应 + 状态持久化）已完成**，
-设计见 [docs/phase2-design.md](docs/phase2-design.md)；阶段一技术验证报告见
+当前进度：**阶段三（画布内联编辑与排序边界收口）已完成**，设计见
+[docs/phase3-design.md](docs/phase3-design.md)；阶段二设计见
+[docs/phase2-design.md](docs/phase2-design.md)；阶段一技术验证报告见
 [docs/phase1-verification.md](docs/phase1-verification.md)。
+
+## 功能（阶段三）
+
+**画布内联新建（能力 F）**
+
+- `Tab` 新建：文件夹 → 子文件夹；书签 → 同级文件夹；虚拟根 → 顶层；
+  无选中不拦截（保留浏览器焦点切换）
+- `Shift+Enter`：任意节点 → 同级文件夹（虚拟根/无选中 → 顶层）；
+  双击画布空白 → 顶层新建
+- 先 create 后编辑：默认标题「新建文件夹」预填并全选，Enter 提交重命名、
+  Esc/空输入保留默认标题（XMind 同款行为，不产生二次删除）
+- 剪贴板 URL 智能建书签：新建前读剪贴板（300ms 超时），是 http/https URL
+  则直接建书签（标题 = 主机名），权限拒绝/非 URL/超时全部静默降级为建文件夹
+
+**画布删除增强（能力 G）**
+
+- 删除后选中转移：同下标兄弟 → 父的最后一个孩子 → 父节点 → 级联上溯
+  → 全空清空；多选/根目录删除清空选中；转移失败静默
+- 确认框自动收敛：确认期间目标被外部删除 → 自动关闭；部分删除靠
+  not-found 容错跳过；删除执行中 / 内联编辑中 Delete 键忽略（重入保护）
+
+**排序持久化边界（能力 H）**
+
+- 合并规则补丁：同窗口 `reordered` 覆盖同父 `moved`（丢弃冗余中间态）
+- 多选拖拽祖先过滤：选中集含父子时只移动最顶层选中项
+- 混合批量（同级重排 + 跨父）拒绝提示明确化；批量部分失败以浏览器为准
+  收敛（画布还原 + 明确提示，不尝试补偿回滚）
+- move 成功后先行更新内存树（与 create/remove 同策略，消除回声窗口竞态）
+- reorder delta 陈旧防御：childIds 与内存子集合不一致 → 整树重读
+- **增量 diff 修复**：ME SIDE 布局会给根直接子平衡分配 direction，构建数据
+  未同步导致 `diffRefresh` 恒判 resync（全量重绘）——现已对齐布局算法，
+  全部增量路径走局部补丁（reorder/created/moved 不再整树重建）
+
+**撤销时间线隔离（能力 I）**
+
+- `allowUndo: false`：ME 不再记录撤销栈，所有数据变更以浏览器为准；
+  `clearHistory` 防御调用保留（加载/增量路径）；Ctrl+Z 无效果，
+  撤销/重做由阶段五自建命令栈接管
 
 ## 功能（阶段二）
 
@@ -99,7 +138,7 @@ npm run dev:ext        # 保持运行：watch 构建（约 1.5s）+ 扩展自动
 
 | 命令 | 说明 |
 |---|---|
-| `npm run verify` | 构建 + 预览模式 e2e：真实 Chrome 加载 `dist/` 产物，断言渲染/收起展开/重命名同步/拖拽同步/主题/新建/右键删除/外部事件增量更新/刷新后展开与主题恢复，输出 `.verify/verify-report.json` + 截图 |
+| `npm run verify` | 构建 + 预览模式 e2e：真实 Chrome 加载 `dist/` 产物，断言渲染/收起展开/重命名同步/拖拽同步/主题/新建/右键删除/外部事件增量更新/刷新后展开与主题恢复/Tab 内联新建/双击空白新建/Esc 保留默认标题/删除选中转移/外部 reorder 增量更新/Ctrl+Z 隔离，输出 `.verify/verify-report.json` + 截图 |
 | `npm run verify:ext` | 构建 + **真实扩展环境** e2e：临时 profile 加载扩展，用真实 `chrome.bookmarks` 创建书签，断言画布渲染、`update` 重命名、`move` 拖拽全部真实写入浏览器（`getTree` 验证），输出 `.verify-ext/verify-ext-report.json` + 截图 |
 
 两个脚本都输出 PASS/FAIL 明细与 JSON 报告，AI 运行后读取报告与截图
@@ -153,10 +192,10 @@ linknest/
 │   │   └── node-templates.ts        # 自定义节点 HTML 模板（root/folder/bookmark 三种）
 │   ├── components/          # toolbar / sidebar / inspector / editor / dialogs
 │   ├── features/
-│   │   ├── bookmarks/       # bookmark-service（读写服务 + 增量树应用）/ bookmark-events（delta 解析合并）
+│   │   ├── bookmarks/       # bookmark-service（读写服务 + 增量树应用 + 删除选中转移）/ bookmark-events（delta 解析合并）/ clipboard（剪贴板 URL）
 │   │   ├── favicons/        # favicon-service（三级缓存 + SW 字节拉取 + 错误链）
 │   │   ├── storage/         # document-store（通用版本化存储）/ metadata-store / app-stores（view-state + settings）
-│   │   └── editor/          # editor-controller（画布生命周期 + 增量应用）/ theme
+│   │   └── editor/          # editor-controller（画布生命周期 + 增量应用 + 内联新建键位）/ theme
 │   ├── hooks/
 │   ├── i18n/messages.ts     # 文案集中管理（zh-CN / en）
 │   ├── pages/editor/        # 编辑器页面入口
@@ -168,7 +207,8 @@ linknest/
 ├── vite.config.ts           # 多入口构建（editor + background）
 └── docs/
     ├── phase1-verification.md   # 阶段一技术验证报告
-    └── phase2-design.md         # 阶段二设计（书签数据层）
+    ├── phase2-design.md         # 阶段二设计（书签数据层）
+    └── phase3-design.md         # 阶段三设计（画布内联编辑与排序边界）
 ```
 
 ## 架构约束
