@@ -35,6 +35,17 @@ export interface BookmarkReorderInfo {
   childIds: string[]
 }
 
+/** chrome.bookmarks.create 的入参子集。 */
+export interface BookmarkCreateArg {
+  /** 父节点 ID；省略 = 顶层（与各根目录并列）。 */
+  parentId?: string
+  /** 插入下标；省略 = 追加末尾。 */
+  index?: number
+  title: string
+  /** 有 url = 书签；无 = 文件夹。 */
+  url?: string
+}
+
 /** chrome.bookmarks 的子集抽象。 */
 export interface BrowserBookmarkApi {
   /** 读取整棵书签树（多个根节点数组）。 */
@@ -48,6 +59,16 @@ export interface BrowserBookmarkApi {
    * parentId 省略表示移动到顶层（与各根目录并列）。失败时 reject。
    */
   move(id: string, destination: { parentId?: string; index?: number }): Promise<BookmarkNode>
+
+  /**
+   * 创建书签/文件夹（能力 A）。ID 由浏览器生成。
+   * parentId 省略 = 顶层；index 省略 = 追加末尾。
+   * 校验通过仍可能被浏览器拒（如 parentId 已删、托管节点下新建）→ reject 透传。
+   */
+  create(input: BookmarkCreateArg): Promise<BookmarkNode>
+
+  /** 删除书签/文件夹（能力 B）。不存在或已被删 → reject（含 not found 信息）。 */
+  remove(id: string): Promise<void>
 
   onCreated: BookmarkEventLike<[id: string, node: BookmarkNode]>
   onRemoved: BookmarkEventLike<[id: string, removeInfo: BookmarkRemovedInfo]>

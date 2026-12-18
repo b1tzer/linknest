@@ -67,7 +67,12 @@ try {
     { timeout: 15000 },
   )
   // 清空演示数据持久化（上次运行的改名/拖拽结果），保证断言基线干净。
-  await page.evaluate(() => localStorage.removeItem('linknest:mock-bookmarks:v1'))
+  await page.evaluate(() => {
+    localStorage.removeItem('linknest:mock-bookmarks:v1')
+    localStorage.removeItem('mock-linknest:view-state:v1')
+    localStorage.removeItem('mock-linknest:settings:v1')
+    localStorage.removeItem('mock-linknest:meta:v1')
+  })
   await page.reload()
   await page.waitForFunction(
     () => document.querySelectorAll('.me-tpc').length > 5 && document.body.innerText.includes('已就绪'),
@@ -169,6 +174,159 @@ try {
   check('深色主题切换', darkOk)
   await page.screenshot({ path: join(OUT_DIR, 'verify-dark.png') })
   report.screenshots.push('verify-dark.png')
+
+  // ---- 7. 新建书签/文件夹（能力 A：Toolbar 入口 → 对话框 → 画布 + 选中） -----
+  const beforeCreate = await page.evaluate(() => document.querySelectorAll('.me-tpc').length)
+  await page.getByTitle('新建书签').click()
+  await page.waitForTimeout(300)
+  await page.locator('[data-testid="create-title"]').fill('验证新建书签')
+  await page.locator('[data-testid="create-url"]').fill('https://verify.example.com')
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(900)
+  const created = await page.evaluate(() => {
+    const findTitle = (nodes, title) => {
+      for (const n of nodes) {
+        if (n.title === title) return true
+        if (n.children && findTitle(n.children, title)) return true
+      }
+      return false
+    }
+    const tree = JSON.parse(localStorage.getItem('linknest:mock-bookmarks:v1') ?? '[]')
+    return {
+      onCanvas: document.body.innerText.includes('验证新建书签'),
+      nodeCount: document.querySelectorAll('.me-tpc').length,
+      // 选中态：属性面板（第二个 aside）显示新节点标题。
+      inspectorSelected: [...document.querySelectorAll('aside')][1]?.innerText.includes('验证新建书签'),
+      inStorage: findTitle(tree, '验证新建书签'),
+    }
+  })
+  check('新建书签 → 画布出现新节点', created.onCanvas)
+  check('新建书签 → 自动选中（属性面板联动）', created.inspectorSelected)
+  check('新建书签 → mock 持久化', created.inStorage)
+  check('新建书签 → 节点数增加', created.nodeCount === beforeCreate + 1, `${beforeCreate} → ${created.nodeCount}`)
+
+  await page.getByTitle('新建文件夹').click()
+  await page.waitForTimeout(300)
+  await page.locator('[data-testid="create-title"]').fill('验证新建文件夹')
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(900)
+  const createdFolder = await page.evaluate(() => ({
+    onCanvas: document.body.innerText.includes('验证新建文件夹'),
+    inspectorSelected: [...document.querySelectorAll('aside')][1]?.innerText.includes('验证新建文件夹'),
+  }))
+  check('新建文件夹 → 画布出现新节点', createdFolder.onCanvas)
+  check('新建文件夹 → 自动选中', createdFolder.inspectorSelected)
+
+  // ---- 8. 外部事件注入 → 增量局部更新（能力 C：不整树重建） ----------------
+  const injected = await page.evaluate(() => {
+    const keepEl = document.querySelector('[data-nodeid="mebm-hn"]')
+    if (!keepEl) return false
+    window.__lnKeepRef = keepEl
+    window.__lnMockBookmarks.emitChanged('bm-hn', { title: 'HN 外部改名' })
+    return true
+  })
+  await page.waitForTimeout(800)
+  const partial = await page.evaluate(() => ({
+    renamed: document.body.innerText.includes('HN 外部改名'),
+    otherKept: !!window.__lnKeepRef?.isConnected,
+  }))
+  check('外部 rename → 画布局部更新', injected && partial.renamed)
+  check('外部 rename → 未整树重建（无关节点 DOM 保留）', injected && partial.otherKept)
+
+  // ---- 9. 右键菜单删除（能力 B：分级确认 + 元数据清理） --------------------
+  await page.evaluate(() => {
+    // 预写一条 mock 元数据，验证删除后统一清理（能力 E）。
+    localStorage.setItem(
+      'mock-linknest:meta:v1',
+      JSON.stringify({ version: 1, items: { 'bm-hn': { bookmarkId: 'bm-hn', description: 'x' } } }),
+    )
+  })
+  const delBox = await page.locator('[data-nodeid="mebm-hn"]').boundingBox()
+  await page.mouse.click(delBox.x + delBox.width / 2, delBox.y + delBox.height / 2, {
+    button: 'right',
+  })
+  await page.waitForTimeout(400)
+  const menuShown = await page.evaluate(() => {
+    const menu = document.querySelector('[role="menu"]')
+    return !!menu && menu.innerText.includes('新建书签') && menu.innerText.includes('新建文件夹')
+  })
+  check('右键菜单弹出（书签落点：新建书签/新建文件夹，无"在此"）', menuShown)
+  await page.getByRole('menu').getByText('删除').click()
+  await page.waitForTimeout(400)
+  const confirmShown = await page.evaluate(
+    () => document.querySelector('[role="alertdialog"]')?.innerText.includes('HN 外部改名'),
+  )
+  check('删除确认框（单书签轻量文案）', confirmShown)
+  await page.locator('[data-testid="confirm-dialog-submit"]').click()
+  await page.waitForTimeout(900)
+  const deleted = await page.evaluate(() => {
+    const findTitle = (nodes, title) => {
+      for (const n of nodes) {
+        if (n.title === title) return true
+        if (n.children && findTitle(n.children, title)) return true
+      }
+      return false
+    }
+    const meta = JSON.parse(localStorage.getItem('mock-linknest:meta:v1') ?? '{"items":{}}')
+    const tree = JSON.parse(localStorage.getItem('linknest:mock-bookmarks:v1') ?? '[]')
+    return {
+      goneFromCanvas: !document.body.innerText.includes('HN 外部改名'),
+      metaCleaned: !meta.items['bm-hn'],
+      inStorage: !findTitle(tree, 'Hacker News'),
+    }
+  })
+  check('删除 → 画布移除节点', deleted.goneFromCanvas)
+  check('删除 → 元数据统一清理（能力 E）', deleted.metaCleaned)
+  check('删除 → mock 持久化移除', deleted.inStorage)
+
+  // 文件夹落点菜单：新建子文件夹 + 新建同级文件夹（无"在此"文案）。
+  const folderBox = await page.locator('[data-nodeid="mebar-daily"]').boundingBox()
+  await page.mouse.click(folderBox.x + folderBox.width / 2, folderBox.y + folderBox.height / 2, {
+    button: 'right',
+  })
+  await page.waitForTimeout(400)
+  const folderMenu = await page.evaluate(() => {
+    const menu = document.querySelector('[role="menu"]')
+    return {
+      shown: !!menu,
+      hasSub: menu?.innerText.includes('新建子文件夹') ?? false,
+      hasSibling: menu?.innerText.includes('新建同级文件夹') ?? false,
+      noPlaceholder: menu ? !menu.innerText.includes('在此') : false,
+    }
+  })
+  check('右键菜单（文件夹落点：子/同级两个选项）', folderMenu.shown && folderMenu.hasSub && folderMenu.hasSibling)
+  check('右键菜单（无"在此"文案）', folderMenu.noPlaceholder)
+  // 关闭菜单（Esc，不干扰画布/侧栏选中与滚动）。
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(300)
+
+  // ---- 10. 刷新后视图状态恢复（展开 + 主题，能力 D） -----------------------
+  // 收起 bar-daily → 等待防抖保存 → 刷新 → 仍收起。
+  await page.evaluate(() => {
+    const tpc = document.querySelector('[data-nodeid="mebar-daily"]')
+    const epd = tpc.parentElement.querySelector('.me-epd')
+    const r = epd.getBoundingClientRect()
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+  }).then(async (point) => {
+    await page.mouse.click(point.x, point.y)
+  })
+  await page.waitForTimeout(900) // 防抖保存窗口
+  await page.reload()
+  await page.waitForFunction(
+    () => document.querySelectorAll('.me-tpc').length > 5 && document.body.innerText.includes('已就绪'),
+    null,
+    { timeout: 15000 },
+  )
+  await page.waitForTimeout(1000)
+  const restored = await page.evaluate(() => ({
+    // bar-daily 已收起：其子节点（bm-zhihu）不在 DOM 即恢复成功。
+    stillCollapsed: !document.querySelector('[data-nodeid="mebm-zhihu"]'),
+    darkRestored: document.documentElement.classList.contains('dark'),
+  }))
+  check('刷新后展开状态恢复（收起保持）', restored.stillCollapsed)
+  check('刷新后主题恢复（深色保持）', restored.darkRestored)
+  await page.screenshot({ path: join(OUT_DIR, 'verify-restore.png') })
+  report.screenshots.push('verify-restore.png')
 
   check('无页面 JS 错误', consoleErrors.length === 0, consoleErrors.slice(0, 3).join('; '))
 

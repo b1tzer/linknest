@@ -6,8 +6,39 @@
 
 **核心原则：浏览器原生书签是唯一事实数据源，Linknest 只提供更好的可视化管理体验。**
 
-当前进度：**阶段一（工程初始化与技术验证）已完成**，详细结论见
+当前进度：**阶段二（书签数据层：写操作闭环 + 变更精准响应 + 状态持久化）已完成**，
+设计见 [docs/phase2-design.md](docs/phase2-design.md)；阶段一技术验证报告见
 [docs/phase1-verification.md](docs/phase1-verification.md)。
+
+## 功能（阶段二）
+
+**写操作闭环（能力 A / B）**
+
+- 新建书签/文件夹：侧栏顶部图标按钮（VSCode 风格，悬浮提示；按当前高亮落点——
+  文件夹内 / 书签同级后方 / 顶层）+ 自建右键菜单（文件夹落点可选「新建子文件夹 /
+  新建同级文件夹」、书签落点同级后方、虚拟根顶层），对话框 Enter 提交、Esc 取消、
+  URL 宽松校验红框提示；创建成功后自动选中新节点并展开父路径
+- 删除书签/文件夹：右键菜单 / `Delete` 键，分级确认——单个书签轻量确认
+  （可勾选「不再询问」）、文件夹展示子树统计、根目录与多选红色强确认；
+  祖先过滤（选中父子同时只删父）、not found 容错、托管节点提示
+
+**变更精准响应（能力 C）**
+
+- 书签事件 → 结构化 delta → 防抖窗口合并（同 id 合并、父删丢弃子树事件、
+  事件风暴 / import → invalidate）→ 三层响应：单事件局部更新（重命名无闪跳）、
+  批量顺序应用（校验失败降级）、兜底整树重读
+- 回声事件幂等：自己的 create/rename/move/remove 先行更新内存树，事件到达时
+  校验内容一致跳过，不再被自己的广播打断
+- 画布局部更新基于 Mind Elixir `diffRefresh` 最小补丁，展开状态全程保留
+
+**状态持久化（能力 D / E）**
+
+- `chrome.storage.local` 版本化 schema：`linknest:view-state:v1`（展开快照 /
+  视口 / 选中，防抖写入）、`linknest:settings:v1`（主题 / 语言 /
+  「不再询问」，即存即生效、多标签页 onChanged 同步）、`linknest:meta:v1`
+  （自定义元数据，阶段二只建存储与对账）；迁移框架 + 损坏 JSON 备份重置
+- 外部删除清理：`onRemoved` 子树快照 → 元数据/视图状态一次性清理；
+  启动/重读对账 GC 清理孤儿元数据与幽灵展开/选中
 
 ## 功能（阶段一）
 
@@ -28,8 +59,9 @@
 - 节点拖拽调整位置与层级（阶段一仅作用于画布，阶段三接入浏览器同步）
 - 画布缩放 / 平移 / 一键适配（首次加载自动适配）
 - 浅色 / 深色主题、中英文文案
-- 浏览器书签变更自动感知（全部 7 个事件 + 防抖合并）并重载画布
+- 浏览器书签变更自动感知（全部 7 个事件 + 防抖合并）并增量响应画布
 - 侧栏大纲树，点击可定位画布节点（自动展开祖先路径）
+- 状态栏实时统计（增量路径重算，不重读）
 
 ## 开发
 
@@ -44,8 +76,9 @@ npm run icons      # 重新生成 public/icons/*.png（纯 Node 实现，无额�
 ```
 
 `npm run dev` 模式说明：普通浏览器中没有 `chrome.bookmarks`，应用自动降级为
-演示数据（画面右上角显示 DEMO 徽标；演示数据的重命名/拖拽写入 localStorage，
-刷新后保留），便于 UI 迭代与交互调试。
+演示数据（画面右上角显示 DEMO 徽标；演示数据的增删改/拖拽与视图状态写入
+localStorage，刷新后保留），便于 UI 迭代与交互调试；mock 实例暴露为
+`window.__lnMockBookmarks`，可在控制台注入外部事件验证增量响应。
 
 ## 本地测试方案（快速同步 + 自动化观察）
 
@@ -66,7 +99,7 @@ npm run dev:ext        # 保持运行：watch 构建（约 1.5s）+ 扩展自动
 
 | 命令 | 说明 |
 |---|---|
-| `npm run verify` | 构建 + 预览模式 e2e：真实 Chrome 加载 `dist/` 产物，断言渲染/收起展开/重命名同步/拖拽同步/主题，输出 `.verify/verify-report.json` + 截图 |
+| `npm run verify` | 构建 + 预览模式 e2e：真实 Chrome 加载 `dist/` 产物，断言渲染/收起展开/重命名同步/拖拽同步/主题/新建/右键删除/外部事件增量更新/刷新后展开与主题恢复，输出 `.verify/verify-report.json` + 截图 |
 | `npm run verify:ext` | 构建 + **真实扩展环境** e2e：临时 profile 加载扩展，用真实 `chrome.bookmarks` 创建书签，断言画布渲染、`update` 重命名、`move` 拖拽全部真实写入浏览器（`getTree` 验证），输出 `.verify-ext/verify-ext-report.json` + 截图 |
 
 两个脚本都输出 PASS/FAIL 明细与 JSON 报告，AI 运行后读取报告与截图
@@ -118,11 +151,12 @@ linknest/
 │   ├── adapters/
 │   │   ├── mind-elixir-adapter.ts   # 书签树 ↔ ME 数据（虚拟根节点 "/"、拖拽映射、落点判定）
 │   │   └── node-templates.ts        # 自定义节点 HTML 模板（root/folder/bookmark 三种）
-│   ├── components/          # toolbar / sidebar / inspector / editor
+│   ├── components/          # toolbar / sidebar / inspector / editor / dialogs
 │   ├── features/
-│   │   ├── bookmarks/       # bookmark-service / bookmark-events
+│   │   ├── bookmarks/       # bookmark-service（读写服务 + 增量树应用）/ bookmark-events（delta 解析合并）
 │   │   ├── favicons/        # favicon-service（三级缓存 + SW 字节拉取 + 错误链）
-│   │   └── editor/          # editor-controller（画布生命周期）/ theme
+│   │   ├── storage/         # document-store（通用版本化存储）/ metadata-store / app-stores（view-state + settings）
+│   │   └── editor/          # editor-controller（画布生命周期 + 增量应用）/ theme
 │   ├── hooks/
 │   ├── i18n/messages.ts     # 文案集中管理（zh-CN / en）
 │   ├── pages/editor/        # 编辑器页面入口
@@ -132,7 +166,9 @@ linknest/
 │   └── types/
 ├── index.html               # 编辑器页面
 ├── vite.config.ts           # 多入口构建（editor + background）
-└── docs/phase1-verification.md  # 阶段一技术验证报告
+└── docs/
+    ├── phase1-verification.md   # 阶段一技术验证报告
+    └── phase2-design.md         # 阶段二设计（书签数据层）
 ```
 
 ## 架构约束

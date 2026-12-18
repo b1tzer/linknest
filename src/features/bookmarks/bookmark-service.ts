@@ -1,14 +1,15 @@
 /**
  * 书签服务。
  *
- * 浏览器原生书签是唯一事实数据源；这里做读取、归一化、统计与标题更新，
- * 不维护任何书签副本。重命名（update）以浏览器 API 执行结果为准，
- * 失败必须 reject（调用方回滚画布）。其余写操作（create/move/remove）随阶段三接入。
+ * 浏览器原生书签是唯一事实数据源；这里做读取、归一化、统计与写操作
+ * （create/update/move/remove），不维护任何书签副本。写操作以浏览器 API
+ * 执行结果为准，失败必须 reject（调用方回滚画布 / 提示）。
  */
 
 import { getBookmarkApi } from '../../platform/browser'
 import type { BookmarkNode } from '../../types/bookmarks'
 import { bookmarkKind } from '../../types/bookmarks'
+import type { BookmarkDelta } from './bookmark-events'
 
 export interface BookmarkTreeStats {
   roots: number
@@ -81,6 +82,309 @@ export async function moveBookmarks(specs: BookmarkMoveSpec[]): Promise<void> {
   for (const spec of ordered) {
     await api.move(spec.id, { parentId: spec.parentId ?? undefined, index: spec.index })
   }
+}
+
+// ---------------------------------------------------------------------------
+// 能力 A：创建书签/文件夹
+// ---------------------------------------------------------------------------
+
+/** chrome.bookmarks.create 允许的书签 URL 协议（对齐 Chrome 实际接受范围）。 */
+export const BOOKMARK_URL_PROTOCOLS = new Set([
+  'http:',
+  'https:',
+  'ftp:',
+  'file:',
+  'chrome:',
+  'edge:',
+  'javascript:',
+  'about:',
+])
+
+export interface CreateBookmarkInput {
+  /** 父节点 ID；省略 = 顶层（与各根目录并列）。 */
+  parentId?: string
+  /** 插入下标；省略 = 追加末尾。 */
+  index?: number
+  title: string
+  /** 有 url = 书签；无 = 文件夹。 */
+  url?: string
+}
+
+/** URL 宽松校验：可解析且协议在白名单内。返回错误文案 key，合法返回 null。 */
+export function validateBookmarkUrl(url: string): 'invalid' | 'protocol' | null {
+  const trimmed = url.trim()
+  if (!trimmed) return 'invalid'
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return 'invalid'
+  }
+  if (!BOOKMARK_URL_PROTOCOLS.has(parsed.protocol)) return 'protocol'
+  return null
+}
+
+/**
+ * 创建书签/文件夹（同步浏览器原生书签，能力 A）。
+ *
+ * 服务层校验：标题 trim 非空；URL（仅书签）宽松校验。
+ * 浏览器最终裁决：校验通过仍可能被拒（parentId 已删、托管节点下新建）
+ * → reject 透传，调用方提示。
+ */
+export async function createBookmark(input: CreateBookmarkInput): Promise<BookmarkNode> {
+  const title = input.title.trim()
+  if (!title) throw new Error('Bookmark title must not be empty')
+
+  const url = input.url?.trim()
+  if (url !== undefined && url !== '') {
+    const error = validateBookmarkUrl(url)
+    if (error) throw new Error(`Invalid bookmark URL: ${url}`)
+  }
+
+  const api = getBookmarkApi()
+  return api.create({
+    parentId: input.parentId,
+    index: input.index,
+    title,
+    url: url === '' ? undefined : url,
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 能力 B：删除书签/文件夹
+// ---------------------------------------------------------------------------
+
+export interface RemoveBookmarksResult {
+  /** 实际移除的 id 集合（供元数据/视图状态清理与画布回滚判定）。 */
+  removedIds: string[]
+}
+
+/** 浏览器 not found 错误（删除瞬间被外部先删 / 祖先已被删除）。 */
+export function isBookmarkNotFoundError(error: unknown): boolean {
+  return error instanceof Error && /no bookmark node with id/i.test(error.message)
+}
+
+/**
+ * 批量删除书签/文件夹（同步浏览器原生书签，能力 B）。
+ *
+ * Chrome 无批量 remove → 逐个 api.remove(id)。
+ *  - 祖先过滤：ids 中某节点的祖先也在 ids 中 → 只删最顶层选中项
+ *    （避免「父已删 → 删子报 not found」）；
+ *  - 容错：No bookmark node with id 视为已删除（竞态），不报错；
+ *    其余错误（托管节点等）reject；
+ *  - 返回实际移除的 id 集合。
+ */
+export async function removeBookmarks(ids: string[]): Promise<RemoveBookmarksResult> {
+  if (ids.length === 0) return { removedIds: [] }
+  const api = getBookmarkApi()
+
+  // 祖先过滤：以当前树快照为准（删除瞬间的最新事实状态）。
+  const tree = normalizeBookmarkTree(await api.getTree())
+  const idSet = new Set(ids)
+  const parentOf = new Map<string, string | undefined>()
+  for (const node of flattenBookmarks(tree)) parentOf.set(node.id, node.parentId)
+
+  const removable: string[] = []
+  for (const id of ids) {
+    let ancestor = parentOf.get(id)
+    let dropped = false
+    while (ancestor !== undefined) {
+      if (idSet.has(ancestor)) {
+        dropped = true
+        break
+      }
+      ancestor = parentOf.get(ancestor)
+    }
+    if (!dropped) removable.push(id)
+  }
+
+  const removedIds: string[] = []
+  for (const id of removable) {
+    try {
+      await api.remove(id)
+      removedIds.push(id)
+    } catch (error) {
+      if (isBookmarkNotFoundError(error)) continue
+      throw error
+    }
+  }
+  return { removedIds }
+}
+
+// ---------------------------------------------------------------------------
+// 能力 C：增量 delta 的内存树应用（纯函数，幂等）
+// ---------------------------------------------------------------------------
+
+/** delta 应用结果。 */
+export type DeltaApplyResult = 'applied' | 'noop' | 'invalid'
+
+export interface ApplyDeltaOutcome {
+  result: DeltaApplyResult
+  /** applied 时为应用后的新树（新引用）；noop / invalid 时为原引用。 */
+  roots: BookmarkNode[]
+}
+
+/**
+ * 把单个 delta 应用到内存书签树（不可变：返回新树引用）。
+ *
+ *  - applied：树发生了变化；
+ *  - noop：回声事件幂等（内容已一致，跳过）；
+ *  - invalid：校验失败（parentId / 目标 id 不在树中），调用方降级整树重读。
+ */
+export function applyDeltaToTree(roots: BookmarkNode[], delta: BookmarkDelta): ApplyDeltaOutcome {
+  switch (delta.type) {
+    case 'invalidate':
+      return { result: 'invalid', roots }
+    case 'created':
+      return applyCreated(roots, delta)
+    case 'removed':
+      return applyRemoved(roots, delta)
+    case 'changed':
+      return applyChanged(roots, delta)
+    case 'moved':
+      return applyMoved(roots, delta)
+    case 'reordered':
+      return applyReordered(roots, delta)
+  }
+}
+
+/** 深拷贝树（delta 应用不可变的代价；书签树规模有限，阶段六再压测）。 */
+function cloneTree(roots: BookmarkNode[]): BookmarkNode[] {
+  return JSON.parse(JSON.stringify(roots)) as BookmarkNode[]
+}
+
+/** 在树中查找节点所在列表（父 children 或 roots）与下标。 */
+function locateInTree(
+  roots: BookmarkNode[],
+  id: string,
+): { parentList: BookmarkNode[]; index: number; node: BookmarkNode } | undefined {
+  const scan = (list: BookmarkNode[]): { parentList: BookmarkNode[]; index: number; node: BookmarkNode } | undefined => {
+    for (let i = 0; i < list.length; i++) {
+      const node = list[i]
+      if (node.id === id) return { parentList: list, index: i, node }
+      if (node.children) {
+        const hit = scan(node.children)
+        if (hit) return hit
+      }
+    }
+    return undefined
+  }
+  return scan(roots)
+}
+
+function applyCreated(roots: BookmarkNode[], delta: Extract<BookmarkDelta, { type: 'created' }>): ApplyDeltaOutcome {
+  if (findBookmarkById(roots, delta.id)) return { result: 'noop', roots }
+
+  // 目标父列表：顶层（roots）或指定父的 children。
+  let parentList: BookmarkNode[] | undefined
+  let parentId: string | undefined
+  if (delta.node.parentId) {
+    const parent = findBookmarkById(roots, delta.node.parentId)
+    if (!parent || bookmarkKind(parent) !== 'folder') return { result: 'invalid', roots }
+    parentList = parent.children
+    parentId = parent.id
+  } else {
+    parentList = roots
+  }
+  if (!parentList) return { result: 'invalid', roots }
+
+  const next = cloneTree(roots)
+  const target = parentId ? findBookmarkById(next, parentId) : undefined
+  const targetList = parentId ? target?.children : next
+  if (!targetList) return { result: 'invalid', roots }
+
+  const node = normalizeBookmarkTree([delta.node], parentId)[0]
+  const at = Math.min(Math.max(delta.node.index ?? targetList.length, 0), targetList.length)
+  targetList.splice(at, 0, node)
+  return { result: 'applied', roots: normalizeBookmarkTree(next) }
+}
+
+function applyRemoved(roots: BookmarkNode[], delta: Extract<BookmarkDelta, { type: 'removed' }>): ApplyDeltaOutcome {
+  const located = locateInTree(roots, delta.id)
+  if (!located) return { result: 'noop', roots }
+  const next = cloneTree(roots)
+  const hit = locateInTree(next, delta.id)
+  if (!hit) return { result: 'noop', roots }
+  hit.parentList.splice(hit.index, 1)
+  return { result: 'applied', roots: normalizeBookmarkTree(next) }
+}
+
+function applyChanged(roots: BookmarkNode[], delta: Extract<BookmarkDelta, { type: 'changed' }>): ApplyDeltaOutcome {
+  const located = locateInTree(roots, delta.id)
+  if (!located) return { result: 'invalid', roots }
+  const { node } = located
+  const titleSame = delta.title === undefined || node.title === delta.title
+  const urlSame = delta.url === undefined || node.url === delta.url
+  if (titleSame && urlSame) return { result: 'noop', roots }
+  const next = cloneTree(roots)
+  const target = findBookmarkById(next, delta.id)
+  if (!target) return { result: 'invalid', roots }
+  if (delta.title !== undefined) target.title = delta.title
+  if (delta.url !== undefined) target.url = delta.url
+  return { result: 'applied', roots: normalizeBookmarkTree(next) }
+}
+
+function applyMoved(roots: BookmarkNode[], delta: Extract<BookmarkDelta, { type: 'moved' }>): ApplyDeltaOutcome {
+  const located = locateInTree(roots, delta.id)
+  if (!located) return { result: 'invalid', roots }
+
+  // 目标父列表存在性校验（null = 顶层）。
+  let targetList: BookmarkNode[] | undefined
+  let targetParentId: string | undefined
+  if (delta.parentId === null) {
+    targetList = roots
+  } else {
+    const parent = findBookmarkById(roots, delta.parentId)
+    if (!parent || bookmarkKind(parent) !== 'folder') return { result: 'invalid', roots }
+    targetList = parent.children
+    targetParentId = parent.id
+  }
+  if (!targetList) return { result: 'invalid', roots }
+
+  // 幂等：已在目标父的目标位置（含「追加到末尾」等价情形）。
+  const sameParent = located.node.parentId === (targetParentId ?? undefined)
+  const alreadyThere =
+    sameParent &&
+    (located.index === delta.index ||
+      (delta.index >= targetList.length && located.index === targetList.length - 1))
+  if (alreadyThere) return { result: 'noop', roots }
+
+  const next = cloneTree(roots)
+  const hit = locateInTree(next, delta.id)
+  if (!hit) return { result: 'invalid', roots }
+  const [node] = hit.parentList.splice(hit.index, 1)
+
+  const target = targetParentId ? findBookmarkById(next, targetParentId) : undefined
+  const dest = targetParentId ? target?.children : next
+  if (!dest) return { result: 'invalid', roots }
+  const at = Math.min(Math.max(delta.index, 0), dest.length)
+  dest.splice(at, 0, node)
+  return { result: 'applied', roots: normalizeBookmarkTree(next) }
+}
+
+function applyReordered(roots: BookmarkNode[], delta: Extract<BookmarkDelta, { type: 'reordered' }>): ApplyDeltaOutcome {
+  const located = locateInTree(roots, delta.id)
+  if (!located) return { result: 'invalid', roots }
+  const children = located.node.children ?? []
+  const currentOrder = children.map((c) => c.id).join('\u0000')
+  const nextOrder = delta.childIds.join('\u0000')
+  if (currentOrder === nextOrder) return { result: 'noop', roots }
+
+  const next = cloneTree(roots)
+  const target = findBookmarkById(next, delta.id)
+  if (!target?.children) return { result: 'invalid', roots }
+  // 按 childIds 重排；childIds 之外的既有子节点防御性保留在尾部。
+  const byId = new Map(target.children.map((c) => [c.id, c]))
+  const ordered: BookmarkNode[] = []
+  for (const id of delta.childIds) {
+    const child = byId.get(id)
+    if (child) ordered.push(child)
+  }
+  for (const child of target.children) {
+    if (!ordered.includes(child)) ordered.push(child)
+  }
+  target.children = ordered
+  return { result: 'applied', roots: normalizeBookmarkTree(next) }
 }
 
 /** 归一化：确保文件夹节点携带 children 数组、补齐 parentId/index。 */

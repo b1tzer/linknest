@@ -32,16 +32,19 @@ export interface SelectedNodeInfo {
   bookmarkCount: number
 }
 
-/** 最近操作：画布操作（ME operation）或节点重命名。 */
+/** 最近操作：画布操作（ME operation）、重命名或创建/删除（能力 A/B）。 */
 export interface LastOperationInfo {
   at: number
-  kind: 'mind' | 'rename'
+  kind: 'mind' | 'rename' | 'create' | 'remove'
   report?: OperationReport
   renameTitle?: string
   /** 重命名是否已同步浏览器书签（演示模式为 false）。 */
   renameSynced?: boolean
   /** 拖拽移动的浏览器同步状态。 */
   moveSyncState?: 'pending' | 'synced' | 'mock' | 'failed'
+  /** 创建/删除的节点标题与数量（能力 A/B）。 */
+  createTitle?: string
+  removedCount?: number
 }
 
 interface EditorState {

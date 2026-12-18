@@ -5,13 +5,13 @@
  *  - `npm run dev` 在普通浏览器里调试 UI（无 chrome 命名空间）；
  *  - 单元测试注入事件、验证服务层行为。
  *
- * 实现了 BrowserBookmarkApi 的子集：getTree + update + move + 全部事件注册，
- * 写操作会同步更新内存树并派发对应事件（模拟真实浏览器的广播行为）。
- * create/remove 将在阶段三随真实同步链路引入。
+ * 实现了 BrowserBookmarkApi 的子集：getTree + update + move + create + remove +
+ * 全部事件注册，写操作会同步更新内存树并派发对应事件（模拟真实浏览器的广播行为）。
  */
 
 import type {
   BookmarkChangedInfo,
+  BookmarkCreateArg,
   BookmarkEventLike,
   BookmarkMovedInfo,
   BookmarkRemovedInfo,
@@ -185,6 +185,20 @@ function isDescendant(node: BookmarkNode, id: string | undefined): boolean {
   return node.children.some((child) => child.id === id || isDescendant(child, id))
 }
 
+/** 扫描树中已有 mock-<n> ID 的最大 n，自增计数器从其后开始（刷新后不冲突）。 */
+function nextMockIdSeed(nodes: BookmarkNode[]): number {
+  let max = 0
+  const walk = (list: BookmarkNode[]) => {
+    for (const node of list) {
+      const match = /^mock-(\d+)$/.exec(node.id)
+      if (match) max = Math.max(max, Number(match[1]))
+      if (node.children) walk(node.children)
+    }
+  }
+  walk(nodes)
+  return max + 1
+}
+
 /**
  * 演示模式数据持久化键：mock 树写入 localStorage，使 dev 模式下的
  * 重命名/拖拽在页面刷新后依然保留（更接近真实扩展的持久化体验）。
@@ -215,6 +229,8 @@ function persistTree(tree: BookmarkNode[]): void {
 
 export function createMockBookmarkApi(): MockBookmarkApi {
   let tree: BookmarkNode[] = normalizeTree(loadInitialTree())
+  // 自增 ID 计数器：从当前树中扫描既有 mock- 前缀 ID 恢复，刷新后不冲突。
+  let idCounter = nextMockIdSeed(tree)
 
   const onCreated = new SimpleEvent<[string, BookmarkNode]>()
   const onRemoved = new SimpleEvent<[string, BookmarkRemovedInfo]>()
@@ -224,7 +240,7 @@ export function createMockBookmarkApi(): MockBookmarkApi {
   const onImportBegan = new SimpleEvent<[]>()
   const onImportEnded = new SimpleEvent<[]>()
 
-  return {
+  const api: MockBookmarkApi = {
     _mock: true,
     getTree: () => Promise.resolve(JSON.parse(JSON.stringify(tree))),
     // 模拟 chrome.bookmarks.update：改内存树并派发 onChanged（真实浏览器
@@ -272,6 +288,51 @@ export function createMockBookmarkApi(): MockBookmarkApi {
       })
       return JSON.parse(JSON.stringify(removed)) as BookmarkNode
     },
+    // 模拟 chrome.bookmarks.create：生成自增 ID（mock- 前缀避免与浏览器 ID
+    // 冲突）、插入指定位置、派发 onCreated、持久化。parentId 失效时 reject
+    // （模拟浏览器行为：No bookmark node with id）。
+    create: async (input: BookmarkCreateArg) => {
+      const targetSiblings = siblingsOf(tree, input.parentId)
+      if (!targetSiblings) throw new Error(`No bookmark node with id: ${input.parentId}`)
+      const node: BookmarkNode = {
+        id: `mock-${idCounter++}`,
+        title: input.title,
+      }
+      if (input.url !== undefined) {
+        node.url = input.url
+      } else {
+        node.children = []
+      }
+      const at = Math.min(
+        Math.max(input.index ?? targetSiblings.length, 0),
+        targetSiblings.length,
+      )
+      targetSiblings.splice(at, 0, node)
+      tree = normalizeTree(tree)
+      persistTree(tree)
+      const created = findInTree(tree, node.id) ?? node
+      onCreated.fire(created.id, JSON.parse(JSON.stringify(created)) as BookmarkNode)
+      return JSON.parse(JSON.stringify(created)) as BookmarkNode
+    },
+    // 模拟 chrome.bookmarks.remove：子树摘除、派发 onRemoved（携带完整子树
+    // 快照，与真实浏览器一致）、持久化。不存在时 reject（not found）。
+    remove: async (id) => {
+      const node = findInTree(tree, id)
+      if (!node) throw new Error(`No bookmark node with id: ${id}`)
+      const parentId = node.parentId
+      const index = node.index ?? 0
+      const siblings = siblingsOf(tree, parentId)
+      if (!siblings) throw new Error(`Invalid source parent: ${parentId}`)
+      const [removed] = siblings.splice(index, 1)
+      if (!removed || removed.id !== id) throw new Error(`Bookmark not found at expected index: ${id}`)
+      tree = normalizeTree(tree)
+      persistTree(tree)
+      onRemoved.fire(id, {
+        parentId: parentId ?? '',
+        index,
+        node: JSON.parse(JSON.stringify(removed)) as BookmarkNode,
+      })
+    },
     onCreated,
     onRemoved,
     onChanged,
@@ -281,6 +342,7 @@ export function createMockBookmarkApi(): MockBookmarkApi {
     onImportEnded,
     reset() {
       tree = normalizeTree(buildDemoTree())
+      idCounter = nextMockIdSeed(tree)
       persistTree(tree)
     },
     setTree(roots) {
@@ -295,4 +357,7 @@ export function createMockBookmarkApi(): MockBookmarkApi {
     emitImportBegan: () => onImportBegan.fire(),
     emitImportEnded: () => onImportEnded.fire(),
   }
+  // e2e 验证用：暴露 mock 实例以注入外部事件（验证增量响应链路）。
+  ;(globalThis as Record<string, unknown>).__lnMockBookmarks = api
+  return api
 }

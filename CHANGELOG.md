@@ -7,6 +7,47 @@
 
 ## [未发布]
 
+### 新增（阶段二：书签数据层——写操作闭环 + 变更精准响应 + 状态持久化）
+
+- **能力 A 创建**：`chrome.bookmarks.create` 接入（`createBookmark` 服务层，
+  标题 trim 校验 + URL 宽松校验对齐 Chrome 协议白名单）；侧栏顶部图标按钮
+  （VSCode action 风格 + 悬浮提示，落点随当前高亮：文件夹 → 子、书签 → 同级
+  后方、虚拟根/无高亮 → 顶层）与自建右键菜单（`NodeContextMenu`，按节点 kind
+  出项：文件夹 → 新建书签/新建子文件夹/新建同级文件夹、书签 → 同级后方、
+  虚拟根 → 顶层，落点语义不写入文案）；`CreateDialog` 对话框
+  （Enter 提交 / Esc 取消 / 红框校验）；创建成功自动选中新节点并展开父路径；
+  失败区分「目标位置已变化（重读回滚）」与「组织托管不可写」
+- **能力 B 删除**：`removeBookmarks`（祖先过滤只删最顶层选中项、
+  `No bookmark node` 容错、托管节点 reject）；右键菜单 / `Delete` 键入口；
+  `ConfirmDialog` 分级确认——单书签轻量（可勾选「不再询问」持久化到 settings）、
+  文件夹子树统计、根目录与多选红色强确认、`Delete` 键对根目录不生效防误触；
+  删除后元数据/视图状态/选中态统一经 `onRemoved` 快照清理，状态栏记录已删数量
+- **能力 C 增量同步**：`bookmark-events` 演进为事件解析 + 防抖窗口合并
+  （同 id 合并、create→move 吸收位置、父删丢弃子树事件、事件风暴 >30 或
+  import → `invalidate`）；三层响应——单事件局部更新（changed 复用重命名局部
+  重建链路，折叠节点仅数据层）、批量顺序应用（校验失败降级）、兜底整树重读；
+  画布增量基于 Mind Elixir `diffRefresh` 最小补丁；回声事件幂等（自己 create/
+  rename/move/remove 先行更新内存树，事件到达校验一致跳过）；`applyDeltaToTree`
+  纯函数维护内存树，每层应用后实时重算统计
+- **能力 D 存储**：`document-store`（通用版本化文档存储：存储抽象注入 +
+  内存缓存 + 防抖持久化 + flush + 迁移框架 + 损坏 JSON 备份重置 +
+  `chrome.storage.onChanged` 多标签页同步 + 配额满内存保留）；三种落地存储
+  `linknest:view-state:v1`（展开完整快照 / 视口 / 选中，缩放平移 ~500ms 节流）、
+  `linknest:settings:v1`（主题 / 语言 / 「不再询问」，即存即生效）、
+  `linknest:meta:v1`（元数据，本期只建存储与对账）；mock 模式降级 localStorage
+- **能力 E 清理**：`onRemoved` 子树快照 → 元数据/视图状态一次性清理（统一
+  入口，无论删除来源）；首次加载 + 兜底重读后 GC 对账（孤儿元数据、
+  幽灵展开/选中 id 过滤）
+- mock 书签 API 补齐 `create`/`remove`（自增 `mock-` 前缀 ID、子树摘除、
+  事件派发、localStorage 持久化），并暴露 `window.__lnMockBookmarks` 供
+  e2e 注入外部事件
+- 测试：服务层 create/remove（校验 / 祖先过滤 / 容错）、delta 解析与合并
+  （7 类事件 / 合并规则 / 风暴降级）、增量树应用幂等、元数据存储
+  （读写 / 部分更新 / 迁移 / 损坏重置）、GC 对账、视图状态幽灵 id 过滤、
+  跨页 onChanged 同步——共 123 项单测；`verify` 新增断言（新建 → 画布 + 选中、
+  右键删除 → 画布移除 + 元数据清理、外部事件注入 → 局部更新不整树重建、
+  刷新后展开 / 主题恢复）
+
 ### 修复
 
 - 编辑框单击无法定位光标：Mind Elixir 在 `.me-nodes`/`.map-canvas` 上设置
@@ -23,6 +64,12 @@
 - "/" 展示形态的根节点（虚拟根与单根模式下空标题的画布根目录）双击 / Enter
   不再弹出重命名编辑窗（统一经 `canRenameNode` 判定）；有名字的文件夹与书签
   仍可正常双击重命名。
+- 编辑器入口重复渲染（`main.tsx` 两次 `createRoot(...).render`）导致画布双重
+  挂载，已移除。
+- 刷新后恢复选中会重新展开被用户收起的节点（`focusNode` 恢复路径展开目标
+  文件夹/祖先），破坏「刷新后收起保持」；恢复路径改为不展开任何节点、不强制
+  居中（`expandAncestors/expandTarget/center` 选项），折叠状态与视口优先，
+  目标在折叠树中时静默跳过选中恢复。
 
 ## [0.1.0] - 2026-12-18
 

@@ -17,6 +17,8 @@ const zhCN = {
   'toolbar.theme.light': '切换为深色主题',
   'toolbar.theme.dark': '切换为浅色主题',
   'toolbar.locale': 'Switch to English',
+  'toolbar.newBookmark': '新建书签',
+  'toolbar.newFolder': '新建文件夹',
 
   // 侧栏
   'sidebar.title': '书签目录',
@@ -45,6 +47,41 @@ const zhCN = {
   // 拖拽约束
   'drop.bookmarkNoChildren': '书签不能包含子节点，只能拖入文件夹',
 
+  // 创建对话框（能力 A）
+  'create.bookmarkTitle': '新建书签',
+  'create.folderTitle': '新建文件夹',
+  'create.field.title': '名称',
+  'create.field.url': '网址',
+  'create.submit': '创建',
+  'create.cancel': '取消',
+  'create.error.titleEmpty': '名称不能为空',
+  'create.error.urlEmpty': '书签需要网址',
+  'create.error.urlInvalid': '网址无效',
+  'create.error.urlProtocol': '不支持该协议（支持 http/https/ftp/file/chrome/edge/javascript/about）',
+  'create.failedParentGone': '创建失败，目标位置已变化',
+  'create.failedManaged': '该位置由您的组织管理，无法创建',
+  'create.failed': '创建失败',
+
+  // 右键菜单（能力 A / B；落点语义不写入文案，由菜单项区分）
+  'menu.newBookmark': '新建书签',
+  'menu.newFolder': '新建文件夹',
+  'menu.newSubFolder': '新建子文件夹',
+  'menu.newSiblingFolder': '新建同级文件夹',
+  'menu.rename': '重命名',
+  'menu.delete': '删除',
+
+  // 删除确认（能力 B）
+  'delete.confirmBookmark': '删除书签 “{name}”？',
+  'delete.confirmFolder': '删除文件夹 “{name}”？将删除 {bookmarks} 个书签、{folders} 个文件夹',
+  'delete.confirmRoot': '将删除整个 “{name}”，共 {bookmarks} 个书签、{folders} 个文件夹，不可恢复',
+  'delete.confirmMulti': '将删除 {count} 项（含 {folders} 个文件夹）',
+  'delete.neverAsk': '不再询问',
+  'delete.submit': '删除',
+  'delete.cancel': '取消',
+  'delete.failedManaged': '由您的组织管理，无法删除',
+  'delete.failed': '删除失败',
+  'delete.nothingSelected': '没有可删除的选中项',
+
   // 状态栏 / 提示
   'status.loading': '正在读取浏览器书签…',
   'status.ready': '已就绪',
@@ -69,6 +106,8 @@ const zhCN = {
   'status.dragHint':
     '提示：双击节点重命名 · 单击圆点收起/展开 · 右键拖动平移 · 左键拖动节点',
   'status.externalChange': '检测到浏览器书签变化，已重新加载',
+  'status.deleted': '已删除 {count} 项',
+  'status.created': '已创建 “{name}”',
 
   // 空态
   'empty.title': '画布为空',
@@ -79,6 +118,9 @@ const zhCN = {
   'error.reload': '重试',
   'error.renameFailed': '重命名失败（浏览器操作未成功），已恢复原名',
   'error.moveFailed': '移动失败（浏览器操作未成功），画布已还原',
+
+  // 存储（能力 D）
+  'storage.quota': '存储空间不足，部分设置可能不会保留',
 
   // 设置面板（阶段五实现，先占位文案）
   'settings.title': '设置',
@@ -97,6 +139,8 @@ const en: Record<MessageKey, string> = {
   'toolbar.theme.light': 'Switch to dark theme',
   'toolbar.theme.dark': 'Switch to light theme',
   'toolbar.locale': '切换为中文',
+  'toolbar.newBookmark': 'New bookmark',
+  'toolbar.newFolder': 'New folder',
 
   'sidebar.title': 'Bookmark Tree',
   'sidebar.roots': 'Roots',
@@ -123,6 +167,38 @@ const en: Record<MessageKey, string> = {
 
   'drop.bookmarkNoChildren': 'Bookmarks cannot contain children — drop into a folder instead',
 
+  'create.bookmarkTitle': 'New bookmark',
+  'create.folderTitle': 'New folder',
+  'create.field.title': 'Title',
+  'create.field.url': 'URL',
+  'create.submit': 'Create',
+  'create.cancel': 'Cancel',
+  'create.error.titleEmpty': 'Title must not be empty',
+  'create.error.urlEmpty': 'A bookmark needs a URL',
+  'create.error.urlInvalid': 'Invalid URL',
+  'create.error.urlProtocol': 'Unsupported protocol (http/https/ftp/file/chrome/edge/javascript/about)',
+  'create.failedParentGone': 'Create failed — the target location has changed',
+  'create.failedManaged': 'This location is managed by your organization and cannot be modified',
+  'create.failed': 'Create failed',
+
+  'menu.newBookmark': 'New bookmark',
+  'menu.newFolder': 'New folder',
+  'menu.newSubFolder': 'New subfolder',
+  'menu.newSiblingFolder': 'New sibling folder',
+  'menu.rename': 'Rename',
+  'menu.delete': 'Delete',
+
+  'delete.confirmBookmark': 'Delete bookmark "{name}"?',
+  'delete.confirmFolder': 'Delete folder "{name}"? {bookmarks} bookmark(s) and {folders} folder(s) will be deleted',
+  'delete.confirmRoot': 'This will delete the entire "{name}": {bookmarks} bookmark(s), {folders} folder(s). This cannot be undone',
+  'delete.confirmMulti': 'Delete {count} item(s) (including {folders} folder(s))?',
+  'delete.neverAsk': 'Don\'t ask again',
+  'delete.submit': 'Delete',
+  'delete.cancel': 'Cancel',
+  'delete.failedManaged': 'Managed by your organization and cannot be deleted',
+  'delete.failed': 'Delete failed',
+  'delete.nothingSelected': 'Nothing selected to delete',
+
   'status.loading': 'Reading browser bookmarks…',
   'status.ready': 'Ready',
   'status.error': 'Failed to load bookmarks',
@@ -147,6 +223,8 @@ const en: Record<MessageKey, string> = {
   'status.dragHint':
     'Tip: double-click a node to rename · click the dot to collapse/expand · right-drag to pan · left-drag to move',
   'status.externalChange': 'Browser bookmarks changed, reloaded',
+  'status.deleted': 'Deleted {count} item(s)',
+  'status.created': 'Created "{name}"',
 
   'empty.title': 'Canvas is empty',
   'empty.hint': 'No bookmarks in this browser, or reading failed.',
@@ -155,6 +233,8 @@ const en: Record<MessageKey, string> = {
   'error.reload': 'Retry',
   'error.renameFailed': 'Rename failed (browser operation failed), original name restored',
   'error.moveFailed': 'Move failed (browser operation failed), canvas restored',
+
+  'storage.quota': 'Storage quota exceeded — some settings may not be saved',
 
   'settings.title': 'Settings',
 }

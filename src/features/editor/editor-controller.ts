@@ -32,7 +32,11 @@ import {
 import type { FaviconTemplateData } from '../favicons/favicon-service'
 import { DEFAULT_BOOKMARK_ICON } from '../../adapters/node-templates'
 import type { BookmarkNode } from '../../types/bookmarks'
+import type { BookmarkDelta } from '../bookmarks/bookmark-events'
 import { LINKNEST_DARK_THEME, LINKNEST_LIGHT_THEME } from './theme'
+
+/** 增量 delta 在画布层的应用结果（能力 C 三层响应）。 */
+export type CanvasDeltaResult = 'applied' | 'resynced' | 'invalid'
 
 export type CanvasTheme = 'light' | 'dark'
 
@@ -65,6 +69,10 @@ export interface EditorControllerCallbacks {
   onNodeRename: (params: NodeRenameParams) => void
   /** 返回当前被跟踪的选中目标（用于判断取消选中是否命中）。 */
   getSelectedTarget: () => SelectionTarget | undefined
+  /** 节点右键菜单（命中节点时触发；空白处不触发，保留右键平移）。 */
+  onContextMenu: (target: { x: number; y: number } & SelectionTarget) => void
+  /** 画布平移（右键拖动 / 滚轮边缘滚动），供视图状态节流持久化。 */
+  onViewportMove: () => void
 }
 
 /**
@@ -118,6 +126,14 @@ export function normalizeRenameInput(original: string, input: string): string | 
   return title
 }
 
+/** 节点在父 children 中的下标（ME NodeObj 无 index 字段，按位置计算）。 */
+function indexOfChild(
+  parent: NodeObj<LinknestNodeMeta> | undefined,
+  node: NodeObj<LinknestNodeMeta>,
+): number {
+  return parent?.children ? Math.max(parent.children.indexOf(node), 0) : 0
+}
+
 export class EditorController {
   private mind: MindElixir<LinknestNodeMeta> | undefined
   private host: HTMLElement | undefined
@@ -130,6 +146,7 @@ export class EditorController {
   private faviconLoadHandler: ((e: Event) => void) | undefined
   private dblClickHandler: ((e: MouseEvent) => void) | undefined
   private keyDownHandler: ((e: KeyboardEvent) => void) | undefined
+  private contextMenuHandler: ((e: MouseEvent) => void) | undefined
   private resolveFavicon: ((url: string) => FaviconTemplateData | undefined) | undefined
   private faviconStore: { scanAndFill: (scope: ParentNode) => void } | undefined
   private renameEditor: HTMLInputElement | undefined
@@ -219,6 +236,112 @@ export class EditorController {
     if (this.faviconStore && this.innerContainer) {
       this.faviconStore.scanAndFill(this.innerContainer)
     }
+  }
+
+  /**
+   * 应用浏览器书签增量到画布（能力 C 的 ①/② 执行体）。
+   *
+   * 前置条件：调用方已把 delta 应用到内存书签树（store.roots），这里
+   * 传入应用后的整棵新树。画布层策略：
+   *  - changed → applyNodeChanged 局部重建节点（保留选中，无闪跳）；
+   *  - created/moved/removed/reordered → 重建 ME 数据 + diffRefresh 最小补丁
+   *    （ME 自带 diff 算法；无法增量时 ME 内部退回全量 refresh 并返回
+   *    'resynced'，画布已是最新，调用方只需跑 GC 对账）；
+   *  - 回声事件幂等：画布内容已与 delta 一致 → 跳过（'applied'）；
+   *  - invalidate / 校验失败 → 'invalid'，调用方走整树重读兜底。
+   *
+   * 展开状态保留：重建数据时用当前画布展开状态做 expandedOverride。
+   */
+  applyDelta(delta: BookmarkDelta, roots: BookmarkNode[]): CanvasDeltaResult {
+    const mind = this.requireMind()
+
+    switch (delta.type) {
+      case 'invalidate':
+        return 'invalid'
+      case 'changed':
+        return this.applyNodeChanged(delta.id, { title: delta.title, url: delta.url })
+      case 'created':
+        // 回声幂等：画布已含新节点（自己 create 先行应用）。
+        if (mind.getObjById(delta.id, mind.nodeData)) return 'applied'
+        return this.applyTreeDiff(roots)
+      case 'removed':
+        // 回声幂等：画布已不含该节点。
+        if (!mind.getObjById(delta.id, mind.nodeData)) return 'applied'
+        return this.applyTreeDiff(roots)
+      case 'moved': {
+        // 回声幂等：节点已在目标父的目标位置（自己拖拽先行移动）。
+        const node = mind.getObjById(delta.id, mind.nodeData)
+        if (node && this.isNodeAt(node, delta.parentId, delta.index)) return 'applied'
+        return this.applyTreeDiff(roots)
+      }
+      case 'reordered':
+        return this.applyTreeDiff(roots)
+    }
+  }
+
+  /**
+   * changed delta 局部应用（复用重命名局部更新链路）：
+   * 更新数据层 topic/url → 节点可见则重建 HTML + 重算连线；
+   * 折叠节点不在 DOM，仅数据层更新（「数据层匹配」原则）。
+   * 幂等：内容已一致 → 跳过。id 不存在 → 'invalid'（数据陈旧，整树重读）。
+   */
+  applyNodeChanged(
+    id: string,
+    changes: { title?: string; url?: string },
+  ): 'applied' | 'invalid' {
+    const mind = this.requireMind()
+    const node = mind.getObjById(id, mind.nodeData)
+    if (!node) return 'invalid'
+
+    const nextTitle = changes.title !== undefined ? changes.title : node.topic
+    const meta = node.metadata
+    const nextUrl = changes.url !== undefined ? changes.url : (meta?.url ?? '')
+
+    const titleSame = node.topic === nextTitle
+    const urlSame = (meta?.url ?? '') === nextUrl
+    if (titleSame && urlSame) return 'applied' // 回声幂等。
+
+    node.topic = nextTitle
+    if (meta) meta.url = nextUrl || undefined
+
+    // 折叠节点不在 DOM（findEle 抛错）→ 仅数据层，刷新时自然渲染新内容。
+    try {
+      const el = mind.findEle(id)
+      el.innerHTML = renderLinknestNodeHtml({
+        kind: meta?.kind ?? 'bookmark',
+        title: nextTitle,
+        url: meta?.url,
+        icon: meta?.icon,
+        favicon: meta?.url ? this.resolveFavicon?.(meta.url) : undefined,
+        childBookmarkCount: meta?.kind === 'folder' ? countBookmarksInNodeObj(node) : undefined,
+        emptyRootStyle: meta?.canvasRoot && !nextTitle.trim(),
+      })
+      mind.linkDiv?.()
+    } catch {
+      // 折叠/不可见：跳过 DOM 更新。
+    }
+    return 'applied'
+  }
+
+  /** 画布视口快照（平移 translate + 缩放，供视图状态持久化）。 */
+  getViewport(): { x: number; y: number; zoom: number } {
+    const mind = this.requireMind()
+    const transform = mind.map?.style?.transform ?? ''
+    const match = /translate3d\(([-\d.]+)px,\s*([-\d.]+)px/.exec(transform)
+    return {
+      x: match ? Number(match[1]) : 0,
+      y: match ? Number(match[2]) : 0,
+      zoom: mind.scaleVal ?? 1,
+    }
+  }
+
+  /** 恢复视口（加载后应用 view-state 持久化的平移与缩放）。 */
+  restoreViewport(viewport: { x: number; y: number; zoom: number }): void {
+    const mind = this.requireMind()
+    if (viewport.zoom > 0 && viewport.zoom !== mind.scaleVal) {
+      mind.scale(viewport.zoom)
+    }
+    mind.move(viewport.x, viewport.y)
   }
 
   applyTheme(theme: CanvasTheme): void {
@@ -381,36 +504,48 @@ export class EditorController {
     })
   }
 
-  /** 定位节点：展开祖先路径后滚动居中并选中。返回是否成功。 */
-  focusNode(bookmarkId: string): boolean {
+  /**
+   * 定位节点：展开祖先路径后滚动居中并选中。返回是否成功。
+   * options.expandAncestors / expandTarget = false 时不展开（用于刷新后恢复
+   * 选中：折叠状态优先，目标不可见时静默跳过——视图状态恢复 best-effort）。
+   */
+  focusNode(
+    bookmarkId: string,
+    options?: { expandAncestors?: boolean; expandTarget?: boolean; center?: boolean },
+  ): boolean {
+    const expandAncestors = options?.expandAncestors ?? true
+    const expandTarget = options?.expandTarget ?? true
+    const center = options?.center ?? true
     const mind = this.requireMind()
     try {
       const target = mind.getObjById(bookmarkId, mind.nodeData)
       if (!target) return false
 
-      // 从根到目标依次展开折叠的祖先（折叠节点不在 DOM 中，必须先展开）。
-      const path: NodeObj<LinknestNodeMeta>[] = []
-      let cursor: NodeObj<LinknestNodeMeta> | undefined = target.parent
-      while (cursor) {
-        path.unshift(cursor)
-        cursor = cursor.parent
-      }
-      for (const ancestor of path) {
-        if (ancestor.expanded === false) {
-          const el = mind.findEle(ancestor.id)
-          mind.expandNode(el, true, { silent: true })
+      if (expandAncestors) {
+        // 从根到目标依次展开折叠的祖先（折叠节点不在 DOM 中，必须先展开）。
+        const path: NodeObj<LinknestNodeMeta>[] = []
+        let cursor: NodeObj<LinknestNodeMeta> | undefined = target.parent
+        while (cursor) {
+          path.unshift(cursor)
+          cursor = cursor.parent
+        }
+        for (const ancestor of path) {
+          if (ancestor.expanded === false) {
+            const el = mind.findEle(ancestor.id)
+            mind.expandNode(el, true, { silent: true })
+          }
         }
       }
 
       // 目标是折叠的文件夹时也展开它（定位即展示其内容）。
-      if (target.children?.length && target.expanded === false) {
+      if (expandTarget && target.children?.length && target.expanded === false) {
         const targetEl = mind.findEle(target.id)
         mind.expandNode(targetEl, true, { silent: true })
       }
 
       const el = mind.findEle(bookmarkId)
       mind.selectNode(el, true)
-      mind.scrollIntoView(el, true)
+      mind.scrollIntoView(el, center)
       return true
     } catch (error) {
       console.warn('[linknest] focusNode failed:', bookmarkId, error)
@@ -432,6 +567,9 @@ export class EditorController {
     if (this.keyDownHandler && this.innerContainer) {
       this.innerContainer.removeEventListener('keydown', this.keyDownHandler)
     }
+    if (this.contextMenuHandler && this.innerContainer) {
+      this.innerContainer.removeEventListener('contextmenu', this.contextMenuHandler)
+    }
     this.mind?.destroy()
     this.mind = undefined
     this.initialized = false
@@ -439,6 +577,33 @@ export class EditorController {
   }
 
   // ---------------------------------------------------------------------
+
+  /**
+   * 重建 ME 数据（保留展开状态）+ diffRefresh 最小补丁。
+   * diffRefresh 返回 false 表示 ME diff 无法增量（已内部全量 refresh，
+   * 画布正确）→ 'resynced'；成功 → 'applied'。
+   */
+  private applyTreeDiff(roots: BookmarkNode[]): CanvasDeltaResult {
+    const mind = this.requireMind()
+    const data = bookmarksToMindElixirData(roots, {
+      resolveFavicon: this.resolveFavicon,
+      expandedOverride: this.getExpandedState(),
+    })
+    return mind.diffRefresh(data) ? 'applied' : 'resynced'
+  }
+
+  /** 节点是否已在目标父（null=顶层）的目标位置（moved 回声幂等判定）。 */
+  private isNodeAt(node: NodeObj<LinknestNodeMeta>, parentId: string | null, index: number): boolean {
+    const parent = node.parent as NodeObj<LinknestNodeMeta> | undefined
+    if (parentId === null) {
+      // 顶层：多根模式下父是虚拟根；单根模式下该节点就是画布根（不可移动）。
+      const atTop =
+        parent?.metadata?.kind === 'virtual-root' ||
+        (parent === undefined && node.metadata?.canvasRoot === true)
+      return atTop && indexOfChild(parent, node) === index
+    }
+    return parent?.id === parentId && indexOfChild(parent, node) === index
+  }
 
   private requireMind(): MindElixir<LinknestNodeMeta> {
     if (!this.mind) throw new Error('EditorController: canvas not mounted')
@@ -483,6 +648,8 @@ export class EditorController {
     })
 
     mind.bus.addListener('scale', (zoom) => cb.onZoom(zoom))
+
+    mind.bus.addListener('move', () => cb.onViewportMove())
 
     mind.bus.addListener('refresh', () => cb.onSelectionChange(undefined))
   }
@@ -557,5 +724,24 @@ export class EditorController {
       }
     }
     container.addEventListener('keydown', this.keyDownHandler)
+
+    // 右键菜单：命中节点 → 阻止浏览器默认菜单并回调（空白处保留 ME 右键平移）。
+    this.contextMenuHandler = (event) => {
+      const target = event.target as HTMLElement | null
+      const tpc = target?.closest?.('.me-tpc')
+      if (!tpc) return
+      const node = (tpc as { nodeObj?: NodeObj<LinknestNodeMeta> }).nodeObj
+      const meta = node?.metadata
+      if (!meta) return
+      event.preventDefault()
+      this.callbacks?.onContextMenu({
+        x: event.clientX,
+        y: event.clientY,
+        ...(meta.kind === 'virtual-root'
+          ? { virtualRoot: true }
+          : { bookmarkId: meta.bookmarkId as string }),
+      })
+    }
+    container.addEventListener('contextmenu', this.contextMenuHandler)
   }
 }

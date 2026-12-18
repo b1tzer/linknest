@@ -28,7 +28,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
 
@@ -139,8 +139,15 @@ try {
   // 点击侧栏「测试文件夹」→ focusNode 自动展开 LN 测试根与测试文件夹。
   await page.locator('aside').getByText('测试文件夹', { exact: true }).click()
   await page.waitForTimeout(800)
-  const expandedCount = await page.evaluate(() => document.querySelectorAll('.me-tpc').length)
-  check('侧栏定位展开祖先（含 Alpha/Beta）', expandedCount >= 9, `${expandedCount} 节点`)
+  const expanded = await page.evaluate(() => {
+    const topics = [...document.querySelectorAll('.me-tpc')].map((e) => e.nodeObj?.topic ?? '')
+    return { count: topics.length, hasAlpha: topics.includes('Alpha'), hasBeta: topics.includes('Beta') }
+  })
+  check(
+    '侧栏定位展开祖先（含 Alpha/Beta）',
+    expanded.hasAlpha && expanded.hasBeta,
+    `${expanded.count} 节点`,
+  )
 
   // ---- 3. 重命名 → chrome.bookmarks.update 真实生效 ------------------------
   const target = await page.evaluate(() => {

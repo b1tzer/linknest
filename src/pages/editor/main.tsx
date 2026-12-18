@@ -44,9 +44,3 @@ createRoot(document.getElementById('root')!).render(
     <EditorPage />
   </StrictMode>,
 )
-
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <EditorPage />
-  </StrictMode>,
-)
