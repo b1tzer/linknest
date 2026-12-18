@@ -33,10 +33,6 @@ export const DEFAULT_BOOKMARK_ICON =
 export const FOLDER_ICON_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3.5 5.5A2.5 2.5 0 0 1 6 3h4.2a2 2 0 0 1 1.6.8l1.1 1.4H18A2.5 2.5 0 0 1 20.5 7.7v9.3a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V5.5Z"/></svg>'
 
-/** 根节点图标（内联 SVG：目录树结构，与普通文件夹区分）。 */
-export const ROOT_ICON_SVG =
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="10" width="8" height="4" rx="1"/><rect x="13" y="10" width="8" height="4" rx="1"/><rect x="3" y="16" width="5" height="4" rx="1"/><rect x="10" y="16" width="5" height="4" rx="1"/><rect x="17" y="16" width="4" height="4" rx="1"/></svg>'
-
 export interface FolderNodeTemplateData {
   title: string
   /** 子树书签总数（0 时不渲染角标）。 */
@@ -46,8 +42,6 @@ export interface FolderNodeTemplateData {
 export interface RootNodeTemplateData {
   /** 根节点标题（固定为 "/"）。 */
   title: string
-  /** 全部书签总数（0 时不渲染角标）。 */
-  childBookmarkCount: number
 }
 
 export interface BookmarkNodeTemplateData {
@@ -85,18 +79,12 @@ export function buildFolderNodeHtml(data: FolderNodeTemplateData): string {
   ].join('')
 }
 
-/** 虚拟根节点模板（目录树图标 + "/" + 书签总数角标）。 */
+/** 虚拟根节点模板（只展示 "/"，不渲染图标与角标）。 */
 export function buildRootNodeHtml(data: RootNodeTemplateData): string {
   const title = escapeHtml(data.title)
-  const badge =
-    data.childBookmarkCount > 0
-      ? `<span class="ln-node-badge">${data.childBookmarkCount}</span>`
-      : ''
   return [
     '<div class="ln-node ln-node-root">',
-    `<span class="ln-node-icon ln-node-icon-root">${ROOT_ICON_SVG}</span>`,
     `<span class="ln-node-title" title="${title}">${title}</span>`,
-    badge,
     '</div>',
   ].join('')
 }

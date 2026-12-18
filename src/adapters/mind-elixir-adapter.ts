@@ -36,6 +36,11 @@ export interface LinknestNodeMeta {
   url?: string
   /** 自定义图标（metadata.appearance.icon）。 */
   icon?: string
+  /**
+   * 单根模式下作为画布根节点的文件夹：标题为空时按 "/" 虚拟根样式
+   * 渲染（仅展示样式，节点本身仍是可重命名的真实书签文件夹）。
+   */
+  canvasRoot?: boolean
 }
 
 export interface AdapterBuildOptions {
@@ -60,6 +65,21 @@ export function canNodeContainChildren(kind: LinknestNodeMeta['kind'] | undefine
   return kind === 'folder' || kind === 'virtual-root'
 }
 
+/**
+ * 节点是否允许重命名：
+ * "/" 展示形态的根节点（虚拟根、单根模式下空标题的画布根目录）不可编辑，
+ * 其余文件夹/书签可重命名（双击 / Enter 两条路径统一经此判定）。
+ * 类型守卫：返回 true 时收窄 node 为非 undefined。
+ */
+export function canRenameNode(
+  node: NodeObj<LinknestNodeMeta> | undefined,
+): node is NodeObj<LinknestNodeMeta> {
+  if (!node) return false
+  if (node.metadata?.kind === 'virtual-root') return false
+  if (node.metadata?.canvasRoot && !node.topic.trim()) return false
+  return true
+}
+
 /** 浏览器书签树 → Mind Elixir 数据。 */
 export function bookmarksToMindElixirData(
   roots: BookmarkNode[],
@@ -73,7 +93,11 @@ export function bookmarksToMindElixirData(
   const buildChildren = (nodes: BookmarkNode[], depth: number): NodeObj<LinknestNodeMeta>[] =>
     nodes.map((node) => buildNode(node, depth))
 
-  const buildNode = (node: BookmarkNode, depth: number): NodeObj<LinknestNodeMeta> => {
+  const buildNode = (
+    node: BookmarkNode,
+    depth: number,
+    isCanvasRoot = false,
+  ): NodeObj<LinknestNodeMeta> => {
     const kind = bookmarkKind(node)
     const meta = metadataById[node.id]
     const appearance = meta?.appearance
@@ -91,7 +115,7 @@ export function bookmarksToMindElixirData(
     const metadata: LinknestNodeMeta =
       kind === 'bookmark'
         ? { kind, bookmarkId: node.id, url: node.url, icon: appearance?.icon }
-        : { kind, bookmarkId: node.id }
+        : { kind, bookmarkId: node.id, canvasRoot: isCanvasRoot }
 
     if (kind === 'folder') {
       return {
@@ -101,6 +125,8 @@ export function bookmarksToMindElixirData(
           kind: 'folder',
           title: node.title,
           childBookmarkCount: countBookmarks(node),
+          // 画布根目录没有名字时按 "/" 虚拟根样式展示。
+          emptyRootStyle: isCanvasRoot && !node.title.trim(),
         }),
         style,
         expanded,
@@ -124,9 +150,14 @@ export function bookmarksToMindElixirData(
     }
   }
 
-  // 虚拟根节点以 "/" 呈现：承载全部书签根目录，属于纯画布节点，
-  // 不映射任何浏览器书签（不可编辑、不可删除，ME 保证其不可拖动）。
-  const totalBookmarks = roots.reduce((sum, root) => sum + countBookmarks(root), 0)
+  // 单根目录：直接用该根作为画布根节点，不引入 "/" 虚拟根（用户可像
+  // 普通文件夹一样双击重命名它；ME 保证根节点不可被拖动）。
+  if (roots.length === 1) {
+    return { nodeData: buildNode(roots[0], 0, true) }
+  }
+
+  // 多根目录（或空树）：虚拟根节点以 "/" 呈现，承载全部书签根目录，
+  // 属于纯画布节点，不映射任何浏览器书签（不可编辑、不可删除，ME 保证其不可拖动）。
   const virtualRoot: NodeObj<LinknestNodeMeta> = {
     id: VIRTUAL_ROOT_ID,
     topic: '/',
@@ -136,7 +167,6 @@ export function bookmarksToMindElixirData(
     dangerouslySetInnerHTML: renderLinknestNodeHtml({
       kind: 'virtual-root',
       title: '/',
-      childBookmarkCount: totalBookmarks,
     }),
   }
 
@@ -154,9 +184,14 @@ export function renderLinknestNodeHtml(input: {
   icon?: string
   favicon?: FaviconTemplateData
   childBookmarkCount?: number
+  /** 画布根目录标题为空时按 "/" 虚拟根样式渲染（仅展示，节点仍可重命名）。 */
+  emptyRootStyle?: boolean
 }): string {
   switch (input.kind) {
     case 'folder':
+      if (input.emptyRootStyle) {
+        return buildRootNodeHtml({ title: '/' })
+      }
       return buildFolderNodeHtml({
         title: input.title,
         childBookmarkCount: input.childBookmarkCount ?? 0,
@@ -170,10 +205,7 @@ export function renderLinknestNodeHtml(input: {
         favicon: input.favicon,
       })
     case 'virtual-root':
-      return buildRootNodeHtml({
-        title: '/',
-        childBookmarkCount: input.childBookmarkCount ?? 0,
-      })
+      return buildRootNodeHtml({ title: '/' })
   }
 }
 
@@ -191,12 +223,12 @@ function countBookmarks(node: BookmarkNode): number {
 
 /** Mind Elixir 数据 → 浏览器书签树（往返转换，用于校验与阶段三写回）。 */
 export function mindElixirToBookmarks(data: MindElixirData<LinknestNodeMeta>): BookmarkNode[] {
-  const roots: BookmarkNode[] = []
-  for (const child of data.nodeData.children ?? []) {
-    if (child.id === VIRTUAL_ROOT_ID) continue
-    roots.push(meNodeToBookmark(child))
+  const root = data.nodeData
+  if (root.metadata?.kind === 'virtual-root') {
+    return (root.children ?? []).map(meNodeToBookmark)
   }
-  return roots
+  // 单根模式：画布根节点就是唯一的浏览器书签根节点。
+  return [meNodeToBookmark(root)]
 }
 
 function meNodeToBookmark(node: NodeObj<LinknestNodeMeta>): BookmarkNode {

@@ -85,10 +85,13 @@ export function EditorPage() {
         state.setSelectedNode(null)
         return
       }
+      // 与画布一致：仅单根模式下，空标题的画布根目录在面板以 "/" 展示。
+      const showRootSlash =
+        state.roots.length === 1 && state.roots[0].id === node.id && !node.title.trim()
       state.setSelectedNode({
         id: node.id,
         kind: bookmarkKind(node),
-        title: node.title,
+        title: showRootSlash ? '/' : node.title,
         url: node.url,
         childCount: node.children?.length ?? 0,
         bookmarkCount: countDescendantBookmarks(node),

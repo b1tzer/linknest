@@ -33,16 +33,11 @@ describe('buildFolderNodeHtml', () => {
 })
 
 describe('buildRootNodeHtml', () => {
-  it('渲染 "/" 标题、根节点图标与书签总数角标', () => {
-    const html = buildRootNodeHtml({ title: '/', childBookmarkCount: 30 })
+  it('只渲染 "/" 标题（不渲染图标与角标）', () => {
+    const html = buildRootNodeHtml({ title: '/' })
     expect(html).toContain('ln-node-root')
-    expect(html).toContain('ln-node-icon-root')
-    expect(html).toContain('ln-node-badge')
-    expect(html).toContain('30')
-  })
-
-  it('无书签时不渲染角标', () => {
-    const html = buildRootNodeHtml({ title: '/', childBookmarkCount: 0 })
+    expect(html).toContain('/')
+    expect(html).not.toContain('ln-node-icon-root')
     expect(html).not.toContain('ln-node-badge')
   })
 })

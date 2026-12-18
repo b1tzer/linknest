@@ -37,8 +37,9 @@ body {
   margin: 0;
 }
 
+/* 根节点只展示 "/"：紧凑卡片，无图标与角标。 */
 .ln-node-root {
-  padding: 10px 18px;
+  padding: 8px 18px;
   border-radius: 14px;
   background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 60%, #a855f7 100%);
   color: #fff;
@@ -47,18 +48,9 @@ body {
     0 6px 16px -6px rgb(124 58 237 / 0.45);
 }
 
-.ln-node-root .ln-node-icon-root {
-  color: rgb(255 255 255 / 0.92);
-}
-
 .ln-node-root .ln-node-title {
   font-weight: 600;
   letter-spacing: 0.02em;
-}
-
-.ln-node-root .ln-node-badge {
-  background: rgb(255 255 255 / 0.22);
-  color: #fff;
 }
 
 /* ------------------------------------------------------------------ */
@@ -127,6 +119,10 @@ body {
   position: absolute;
   z-index: 40;
   box-sizing: border-box;
+  /* ME 在 .me-nodes/.map-canvas 上设置 pointer-events: none（节点内部再恢复
+     auto）。编辑框直接挂在 me-nodes 下，必须显式恢复，否则单击会穿透到
+     下方节点，无法定位光标（且触发失焦提交）。 */
+  pointer-events: auto;
   min-width: 120px;
   padding: 5px 10px;
   border: 2px solid var(--main-color, #6366f1);
@@ -143,6 +139,14 @@ body {
   background: #0f172a;
   color: #e2e8f0;
   border-color: var(--main-color, #818cf8);
+}
+
+.ln-rename-input::placeholder {
+  color: #94a3b8;
+}
+
+.dark .ln-rename-input::placeholder {
+  color: #64748b;
 }
 
 .ln-node {

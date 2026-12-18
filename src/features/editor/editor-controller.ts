@@ -20,8 +20,8 @@
 import MindElixir from 'mind-elixir'
 import type { NodeObj, Operation } from 'mind-elixir'
 import {
-  VIRTUAL_ROOT_ID,
   canNodeContainChildren,
+  canRenameNode,
   bookmarksToMindElixirData,
   countBookmarksInNodeObj,
   operationToBookmarkChange,
@@ -272,7 +272,8 @@ export class EditorController {
     try {
       const el = mind.findEle(id)
       const node = el.nodeObj as NodeObj<LinknestNodeMeta>
-      if (!node || node.metadata?.kind === 'virtual-root') return false
+      // "/" 展示形态的根节点（虚拟根与空标题画布根）不可编辑。
+      if (!canRenameNode(node)) return false
       this.closeRename()
 
       const nodesEl = mind.nodes as HTMLElement
@@ -352,6 +353,8 @@ export class EditorController {
       icon: meta?.icon,
       favicon: meta?.url ? this.resolveFavicon?.(meta.url) : undefined,
       childBookmarkCount: meta?.kind === 'folder' ? countBookmarksInNodeObj(node) : undefined,
+      // 画布根目录标题为空（或回滚回空）时保持 "/" 根样式。
+      emptyRootStyle: meta?.canvasRoot && !title.trim(),
     })
     mind.linkDiv?.()
 
@@ -371,6 +374,7 @@ export class EditorController {
           icon: meta?.icon,
           favicon: meta?.url ? this.resolveFavicon?.(meta.url) : undefined,
           childBookmarkCount: meta?.kind === 'folder' ? countBookmarksInNodeObj(node) : undefined,
+          emptyRootStyle: meta?.canvasRoot && !previousTitle.trim(),
         })
         mind.linkDiv?.()
       },
@@ -536,8 +540,8 @@ export class EditorController {
       const tpc = target?.closest?.('.me-tpc')
       if (!tpc) return
       const node = (tpc as { nodeObj?: NodeObj<LinknestNodeMeta> }).nodeObj
-      if (!node || node.id === VIRTUAL_ROOT_ID) return
-      if (node.metadata?.kind === 'virtual-root') return
+      // "/" 展示形态的根节点（虚拟根与空标题画布根）双击不弹编辑窗。
+      if (!canRenameNode(node)) return
       this.startRename(node.id)
     }
     container.addEventListener('dblclick', this.dblClickHandler)

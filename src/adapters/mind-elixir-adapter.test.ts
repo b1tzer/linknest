@@ -5,6 +5,7 @@ import {
   VIRTUAL_ROOT_ID,
   bookmarksToMindElixirData,
   canNodeContainChildren,
+  canRenameNode,
   countBookmarksInNodeObj,
   mindElixirToBookmarks,
   operationToBookmarkChange,
@@ -52,8 +53,9 @@ describe('bookmarksToMindElixirData（多根节点适配）', () => {
     expect(data.nodeData.dangerouslySetInnerHTML).toContain('ln-node-root')
     expect(data.nodeData.dangerouslySetInnerHTML).toContain('/')
     expect(data.nodeData.expanded).toBe(true)
-    // 角标显示全部书签数：sampleTree 共 3 个书签。
-    expect(data.nodeData.dangerouslySetInnerHTML).toContain('3')
+    // 只展示 "/"，不渲染图标与角标。
+    expect(data.nodeData.dangerouslySetInnerHTML).not.toContain('ln-node-badge')
+    expect(data.nodeData.dangerouslySetInnerHTML).not.toContain('ln-node-icon-root')
   })
 
   it('节点 id 直接使用浏览器书签 ID，不自行生成', () => {
@@ -155,6 +157,79 @@ describe('bookmarksToMindElixirData（多根节点适配）', () => {
   })
 })
 
+describe('bookmarksToMindElixirData（单根节点模式）', () => {
+  it('仅一个根目录时不创建 "/" 虚拟根，直接用该根作为画布根节点', () => {
+    const tree: BookmarkNode[] = [sampleTree()[0]]
+    const data = bookmarksToMindElixirData(tree)
+    expect(data.nodeData.id).toBe('bar')
+    expect(data.nodeData.metadata?.kind).toBe('folder')
+    expect(data.nodeData.topic).toBe('书签栏')
+    expect(data.nodeData.dangerouslySetInnerHTML).toContain('ln-node-folder')
+    expect(data.nodeData.dangerouslySetInnerHTML).not.toContain('ln-node-root')
+    // 根节点自身默认展开。
+    expect(data.nodeData.expanded).toBe(true)
+  })
+
+  it('单根模式下的层级结构保持一致', () => {
+    const tree: BookmarkNode[] = [sampleTree()[0]]
+    const data = bookmarksToMindElixirData(tree)
+    expect(data.nodeData.children?.map((c) => c.id)).toEqual(['bm-1', 'dev'])
+    expect(data.nodeData.children?.[1]?.children?.[0]?.id).toBe('frontend')
+  })
+
+  it('唯一的根也可以是顶层书签（防御：叶子根节点）', () => {
+    const tree: BookmarkNode[] = [{ id: 'bm-top', title: '顶层书签', url: 'https://example.com' }]
+    const data = bookmarksToMindElixirData(tree)
+    expect(data.nodeData.id).toBe('bm-top')
+    expect(data.nodeData.metadata?.kind).toBe('bookmark')
+    expect(data.nodeData.children).toBeUndefined()
+  })
+
+  it('根目录没有名字时按 "/" 虚拟根样式展示（仍是可重命名的真实文件夹）', () => {
+    const tree: BookmarkNode[] = [
+      {
+        id: 'bar',
+        title: '',
+        children: [
+          { id: 'bm-1', title: 'GitHub', url: 'https://github.com' },
+          { id: 'dev', title: '开发', children: [{ id: 'bm-2', title: 'React', url: 'https://react.dev' }] },
+        ],
+      },
+    ]
+    const data = bookmarksToMindElixirData(tree)
+    // 展示走 "/" 根样式模板（只显示 "/"，无图标与角标）。
+    expect(data.nodeData.dangerouslySetInnerHTML).toContain('ln-node-root')
+    expect(data.nodeData.dangerouslySetInnerHTML).toContain('/')
+    expect(data.nodeData.dangerouslySetInnerHTML).not.toContain('ln-node-badge')
+    expect(data.nodeData.dangerouslySetInnerHTML).not.toContain('ln-node-icon-root')
+    // 数据层仍是真实文件夹：kind、canvasRoot 标记、topic 保持原值（空）。
+    expect(data.nodeData.metadata?.kind).toBe('folder')
+    expect(data.nodeData.metadata?.canvasRoot).toBe(true)
+    expect(data.nodeData.topic).toBe('')
+  })
+
+  it('只有空白字符的根标题同样按 "/" 样式展示', () => {
+    const tree: BookmarkNode[] = [{ id: 'bar', title: '   ', children: [] }]
+    const data = bookmarksToMindElixirData(tree)
+    expect(data.nodeData.dangerouslySetInnerHTML).toContain('ln-node-root')
+    expect(data.nodeData.topic).toBe('   ')
+  })
+
+  it('根目录有名字时不使用 "/" 样式（canvasRoot 标记仍存在）', () => {
+    const tree: BookmarkNode[] = [{ id: 'bar', title: '书签栏', children: [] }]
+    const data = bookmarksToMindElixirData(tree)
+    expect(data.nodeData.dangerouslySetInnerHTML).toContain('ln-node-folder')
+    expect(data.nodeData.dangerouslySetInnerHTML).not.toContain('ln-node-root')
+    expect(data.nodeData.metadata?.canvasRoot).toBe(true)
+  })
+
+  it('空根列表仍使用虚拟根承载（空树画布）', () => {
+    const data = bookmarksToMindElixirData([])
+    expect(data.nodeData.id).toBe(VIRTUAL_ROOT_ID)
+    expect(data.nodeData.children).toEqual([])
+  })
+})
+
 describe('mindElixirToBookmarks（往返转换）', () => {
   it('书签树 → Mind Elixir 数据 → 书签树保持一致', () => {
     const tree = sampleTree()
@@ -165,6 +240,28 @@ describe('mindElixirToBookmarks（往返转换）', () => {
     expect(back[0].title).toBe('书签栏')
     expect(back[0].children?.[0]).toMatchObject({ id: 'bm-1', title: 'GitHub', url: 'https://github.com' })
     expect(back[2]).toMatchObject({ id: 'bm-top', title: '顶层书签', url: 'https://example.com' })
+  })
+
+  it('单根模式往返：画布根节点即唯一的浏览器根目录', () => {
+    const tree: BookmarkNode[] = [sampleTree()[0]]
+    const data = bookmarksToMindElixirData(tree)
+    const back = mindElixirToBookmarks(data)
+    expect(back).toHaveLength(1)
+    expect(back[0]).toMatchObject({ id: 'bar', title: '书签栏' })
+    expect(back[0].children?.map((c) => c.id)).toEqual(['bm-1', 'dev'])
+    expect(back[0].children?.[0]).toMatchObject({
+      id: 'bm-1',
+      title: 'GitHub',
+      url: 'https://github.com',
+    })
+  })
+
+  it('空标题根目录往返："/" 仅为展示样式，不写入真实标题', () => {
+    const tree: BookmarkNode[] = [{ id: 'bar', title: '', children: [] }]
+    const data = bookmarksToMindElixirData(tree)
+    const back = mindElixirToBookmarks(data)
+    expect(back).toHaveLength(1)
+    expect(back[0]).toMatchObject({ id: 'bar', title: '' })
   })
 })
 
@@ -256,6 +353,50 @@ describe('operationToBookmarkChange（拖动 → 浏览器书签移动）', () =
     }
     expect(operationToBookmarkChange(op)).toEqual({ ids: ['a', 'y'], parentId: 'p', index: 2 })
   })
+
+  it('单根模式：移入画布根节点 → parentId 为该根的真实书签 ID', () => {
+    // 单根模式下没有虚拟根，画布根节点就是浏览器根目录（如“书签栏”）。
+    const root = mkNode('bar', [mkNode('a')])
+    const op: Operation = {
+      name: 'moveNodesIn',
+      target: [root.children![0]],
+      destination: root,
+    }
+    expect(operationToBookmarkChange(op)).toEqual({ ids: ['a'], parentId: 'bar', index: 0 })
+  })
+
+  it('单根模式：根节点的直接子节点同级移动 → parentId 为该根的真实书签 ID', () => {
+    const root = mkNode('bar', [mkNode('a'), mkNode('c'), mkNode('b')])
+    const op: Operation = {
+      name: 'moveNodesBefore',
+      target: [root.children![1]],
+      destination: root.children![2],
+    }
+    expect(operationToBookmarkChange(op)).toEqual({ ids: ['c'], parentId: 'bar', index: 1 })
+  })
+})
+
+describe('canRenameNode（"/" 根节点不可重命名）', () => {
+  it('虚拟根与空标题画布根不可编辑，其余节点可编辑', () => {
+    expect(canRenameNode(undefined)).toBe(false)
+    expect(
+      canRenameNode({ id: VIRTUAL_ROOT_ID, topic: '/', metadata: { kind: 'virtual-root' } }),
+    ).toBe(false)
+    expect(
+      canRenameNode({ id: 'bar', topic: '', metadata: { kind: 'folder', canvasRoot: true } }),
+    ).toBe(false)
+    expect(
+      canRenameNode({ id: 'bar', topic: '   ', metadata: { kind: 'folder', canvasRoot: true } }),
+    ).toBe(false)
+    // 有名字的画布根与普通文件夹/书签可编辑。
+    expect(
+      canRenameNode({ id: 'bar', topic: '书签栏', metadata: { kind: 'folder', canvasRoot: true } }),
+    ).toBe(true)
+    expect(canRenameNode({ id: 'dev', topic: '开发', metadata: { kind: 'folder' } })).toBe(true)
+    expect(
+      canRenameNode({ id: 'bm-1', topic: 'GitHub', metadata: { kind: 'bookmark' } }),
+    ).toBe(true)
+  })
 })
 
 describe('canNodeContainChildren（书签是叶子节点的落点判定）', () => {
@@ -300,9 +441,35 @@ describe('renderLinknestNodeHtml（重命名局部重建的统一模板入口）
   })
 
   it('根节点模板固定 "/" 标题', () => {
-    const html = renderLinknestNodeHtml({ kind: 'virtual-root', title: '/', childBookmarkCount: 3 })
+    const html = renderLinknestNodeHtml({ kind: 'virtual-root', title: '/' })
     expect(html).toContain('ln-node-root')
-    expect(html).toContain('ln-node-icon-root')
+    expect(html).toContain('/')
+    expect(html).not.toContain('ln-node-icon-root')
+  })
+
+  it('emptyRootStyle：空标题画布根目录按 "/" 根样式渲染', () => {
+    const html = renderLinknestNodeHtml({
+      kind: 'folder',
+      title: '',
+      childBookmarkCount: 5,
+      emptyRootStyle: true,
+    })
+    expect(html).toContain('ln-node-root')
+    expect(html).toContain('/')
+    expect(html).not.toContain('5')
+    expect(html).not.toContain('ln-node-folder')
+  })
+
+  it('emptyRootStyle 未启用时仍走普通文件夹模板', () => {
+    const html = renderLinknestNodeHtml({
+      kind: 'folder',
+      title: '书签栏',
+      childBookmarkCount: 5,
+      emptyRootStyle: false,
+    })
+    expect(html).toContain('ln-node-folder')
+    expect(html).toContain('书签栏')
+    expect(html).not.toContain('ln-node-root')
   })
 })
 
