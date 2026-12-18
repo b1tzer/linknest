@@ -1,0 +1,63 @@
+{
+  "name": "linknest",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "以思维导图方式可视化、整理和管理浏览器原生书签的 Chrome / Edge 扩展（Manifest V3）。",
+  "keywords": [
+    "bookmarks",
+    "bookmark-manager",
+    "mind-map",
+    "visualization",
+    "chrome-extension",
+    "edge-extension",
+    "manifest-v3",
+    "browser-extension"
+  ],
+  "license": "MIT",
+  "author": "b1tzer <bltzer@outlook.com>",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/b1tzer/linknest.git"
+  },
+  "bugs": {
+    "url": "https://github.com/b1tzer/linknest/issues"
+  },
+  "homepage": "https://github.com/b1tzer/linknest#readme",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "dev:host": "vite --host",
+    "dev:ext": "LINKNEST_HOT_RELOAD=1 vite build --watch",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc -b",
+    "lint": "oxlint",
+    "icons": "node scripts/generate-icons.mjs",
+    "verify": "npm run build && node scripts/e2e-verify.mjs",
+    "verify:ext": "npm run build && node scripts/e2e-verify-ext.mjs"
+  },
+  "dependencies": {
+    "mind-elixir": "^6.0.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zustand": "^5.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/chrome": "^0.3.10",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "oxlint": "^1.97.0",
+    "playwright-core": "^1.66.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "~7.0.2",
+    "vite": "^8.4.3",
+    "vitest": "^5.1.2"
+  }
+}

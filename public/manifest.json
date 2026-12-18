@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA28AK7PVT1pAvBLSG5t0PRigYWHCK+ZfxhoqlCvKeFbXsXFicnPYXI0vdNx3sa3JxFSEsRGr1Ww0v3pZZ/uHoG+5J9Y2pi5E7Uapq66c1bvltsBhiiwRe4Xd4Yc5eEfz/O3iBcPASSx4rI4dS5XE4TsV3nllIdEQhH4Srr6q4woFZCbJnlq59vvzyu5jz0DYPtAZUJf4g9jtmCcy+rYuovpgZyiAIt2xO1b2Qjbkf6JKf7BS+UUxXEWZRLgi3if32rApPV+JR03EavgO8TRgZhSgrIVdZvsZmrSUk5yDOJhepkOEz8UeotMciSVZn6Np4Yx2OHD+mvln5FFrY91Jm2QIDAQAB",
+  "name": "Linknest — 可视化书签管理器",
+  "short_name": "Linknest",
+  "version": "0.1.0",
+  "description": "以思维导图方式查看、整理和管理浏览器原生书签。",
+  "minimum_chrome_version": "111",
+  "action": {
+    "default_title": "打开 Linknest",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": ["bookmarks", "storage"],
+  "host_permissions": [
+    "https://www.google.com/s2/favicons*",
+    "https://*.gstatic.com/faviconV2*"
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

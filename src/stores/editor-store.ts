@@ -1,0 +1,127 @@
+/**
+ * 编辑器全局状态（zustand）。
+ *
+ * 只存放 UI 状态与派生数据；画布实例由 EditorController 命令式管理，
+ * 避免把 Mind Elixir 实例塞进 React 状态。
+ */
+
+import { create } from 'zustand'
+import type { OperationReport } from '../features/editor/editor-controller'
+import type { BookmarkNode } from '../types/bookmarks'
+import { bookmarkKind } from '../types/bookmarks'
+import type { Locale, MessageKey } from '../i18n/messages'
+import { DEFAULT_LOCALE } from '../i18n/messages'
+import type { RuntimeEnvironment } from '../platform/browser'
+
+export type LoadStatus = 'idle' | 'loading' | 'ready' | 'error'
+
+export interface OutlineItem {
+  id: string
+  title: string
+  kind: 'folder' | 'bookmark'
+  childCount: number
+  children?: OutlineItem[]
+}
+
+export interface SelectedNodeInfo {
+  id: string
+  kind: 'folder' | 'bookmark' | 'virtual-root'
+  title: string
+  url?: string
+  childCount: number
+  bookmarkCount: number
+}
+
+/** 最近操作：画布操作（ME operation）或节点重命名。 */
+export interface LastOperationInfo {
+  at: number
+  kind: 'mind' | 'rename'
+  report?: OperationReport
+  renameTitle?: string
+  /** 重命名是否已同步浏览器书签（演示模式为 false）。 */
+  renameSynced?: boolean
+  /** 拖拽移动的浏览器同步状态。 */
+  moveSyncState?: 'pending' | 'synced' | 'mock' | 'failed'
+}
+
+interface EditorState {
+  environment: RuntimeEnvironment
+  locale: Locale
+  theme: 'light' | 'dark'
+  status: LoadStatus
+  errorMessage?: string
+  roots: BookmarkNode[]
+  outline: OutlineItem[]
+  stats: { roots: number; folders: number; bookmarks: number }
+  selectedNode: SelectedNodeInfo | null
+  zoom: number
+  lastOperation: LastOperationInfo | null
+  /** 临时提示（文案 key，自动清除）。 */
+  notice: MessageKey | null
+
+  setEnvironment: (env: RuntimeEnvironment) => void
+  setLocale: (locale: Locale) => void
+  setTheme: (theme: 'light' | 'dark') => void
+  setStatus: (status: LoadStatus, errorMessage?: string) => void
+  setRoots: (roots: BookmarkNode[]) => void
+  setSelectedNode: (node: SelectedNodeInfo | null) => void
+  setZoom: (zoom: number) => void
+  setLastOperation: (info: LastOperationInfo) => void
+  setNotice: (notice: MessageKey | null) => void
+}
+
+function buildOutline(nodes: BookmarkNode[]): OutlineItem[] {
+  return nodes.map((node) => ({
+    id: node.id,
+    title: node.title,
+    kind: bookmarkKind(node),
+    childCount: node.children?.length ?? 0,
+    children: node.children ? buildOutline(node.children) : undefined,
+  }))
+}
+
+export const useEditorStore = create<EditorState>()((set) => ({
+  environment: 'mock',
+  locale: DEFAULT_LOCALE,
+  theme: 'light',
+  status: 'idle',
+  roots: [],
+  outline: [],
+  stats: { roots: 0, folders: 0, bookmarks: 0 },
+  selectedNode: null,
+  zoom: 1,
+  lastOperation: null,
+  notice: null,
+
+  setEnvironment: (environment) => set({ environment }),
+  setLocale: (locale) => set({ locale }),
+  setTheme: (theme) => set({ theme }),
+  setStatus: (status, errorMessage) => set({ status, errorMessage }),
+  setRoots: (roots) =>
+    set({
+      roots,
+      outline: buildOutline(roots),
+      stats: countStats(roots),
+    }),
+  setSelectedNode: (selectedNode) => set({ selectedNode }),
+  setZoom: (zoom) => set({ zoom }),
+  setLastOperation: (info) => set({ lastOperation: info }),
+  setNotice: (notice) => set({ notice }),
+}))
+
+function countStats(roots: BookmarkNode[]): { roots: number; folders: number; bookmarks: number } {
+  let folders = 0
+  let bookmarks = 0
+  const walk = (nodes: BookmarkNode[]) => {
+    for (const node of nodes) {
+      if (bookmarkKind(node) === 'folder') {
+        folders += 1
+        if (node.children) walk(node.children)
+      } else {
+        bookmarks += 1
+      }
+    }
+  }
+  walk(roots)
+  return { roots: roots.length, folders, bookmarks }
+}

@@ -1,0 +1,557 @@
+/**
+ * Mind Elixir 实例控制器：管理画布生命周期，并把画布事件桥接到应用层。
+ *
+ * 阶段一职责：
+ *  - 创建/销毁 Mind Elixir 实例（direction=SIDE，多根节点 + 隐藏虚拟 root）；
+ *  - 书签树 → 画布数据（init / refresh）；
+ *  - 画布事件 → 回调（选中、操作、缩放、刷新）；
+ *  - 节点定位（展开祖先路径 + 滚动居中）；
+ *  - favicon 加载失败兜底（容器级错误委托，兼容 MV3 CSP）。
+ *
+ * 阶段一画布策略：
+ *  - 允许拖拽（editable: true 是 ME 拖拽的前置条件，源码已验证）；
+ *  - 通过 before 钩子否决增/删等写操作（将在阶段三接入 chrome.bookmarks），
+ *    拖动保留为画布内视图调整并上报操作事件；
+ *  - 重命名（文件夹/书签标题）由自建编辑框实现（双击/Enter），
+ *    经 onNodeRename 回调同步浏览器书签（update），失败回滚画布；
+ *  - 展开/收起仅作用于 NodeObj.expanded（视图状态），不触碰浏览器书签。
+ */
+
+import MindElixir from 'mind-elixir'
+import type { NodeObj, Operation } from 'mind-elixir'
+import {
+  VIRTUAL_ROOT_ID,
+  canNodeContainChildren,
+  bookmarksToMindElixirData,
+  countBookmarksInNodeObj,
+  operationToBookmarkChange,
+  renderLinknestNodeHtml,
+  type BookmarkMoveChange,
+  type LinknestNodeMeta,
+} from '../../adapters/mind-elixir-adapter'
+import type { FaviconTemplateData } from '../favicons/favicon-service'
+import { DEFAULT_BOOKMARK_ICON } from '../../adapters/node-templates'
+import type { BookmarkNode } from '../../types/bookmarks'
+import { LINKNEST_DARK_THEME, LINKNEST_LIGHT_THEME } from './theme'
+
+export type CanvasTheme = 'light' | 'dark'
+
+export interface OperationReport {
+  operation: Operation
+  /** 拖动类操作对应的浏览器书签移动描述（非拖动为 null）。 */
+  bookmarkChange: BookmarkMoveChange | null
+}
+
+/** 选中目标：浏览器书签节点或虚拟根节点（"/"）。 */
+export type SelectionTarget = { bookmarkId: string } | { virtualRoot: true }
+
+/** 节点重命名参数（画布已先行应用，浏览器同步失败时调用 revert 回滚）。 */
+export interface NodeRenameParams {
+  /** 浏览器书签 ID（文件夹/书签；虚拟根不会触发重命名）。 */
+  id: string
+  title: string
+  previousTitle: string
+  revert: () => void
+}
+
+export interface EditorControllerCallbacks {
+  onSelectionChange: (target: SelectionTarget | undefined) => void
+  onOperation: (report: OperationReport) => void
+  onZoom: (zoom: number) => void
+  onRefresh: () => void
+  /** 非法拖拽落点（书签不能包含子节点）时提示。 */
+  onInvalidDrop: () => void
+  /** 节点重命名提交（画布已更新；调用方负责同步浏览器书签，失败时 revert）。 */
+  onNodeRename: (params: NodeRenameParams) => void
+  /** 返回当前被跟踪的选中目标（用于判断取消选中是否命中）。 */
+  getSelectedTarget: () => SelectionTarget | undefined
+}
+
+/**
+ * before 钩子：
+ *  - 否决尚未接入浏览器同步的写操作。注意：ME 原生编辑链路对自定义节点
+ *    不适用（beginEdit 在 dangerouslySetInnerHTML 节点上短路；editTopic/
+ *    setNodeTopic 依赖不存在的 .text 元素会抛错），重命名由 Linknest 自建
+ *    编辑框实现（startRename），这里保持全部否决。
+ *  - moveNodesIn 校验落点容器：书签是叶子节点，不能包含子节点
+ *    （拖动类其余操作与展开/收起不受影响）。
+ *
+ * 注意：before 钩子收到的参数与对应方法一致，拖拽落点 dest 是 DOM 元素
+ * （携带 .nodeObj），而非 NodeObj 本身，需要兼容两种形态。
+ */
+function buildBeforeGuards(onInvalidDrop: () => void): NonNullable<
+  ConstructorParameters<typeof MindElixir>[0]['before']
+> {
+  const deny = () => false
+  const destKind = (dest: unknown): LinknestNodeMeta['kind'] | undefined => {
+    const node = dest as {
+      metadata?: LinknestNodeMeta
+      nodeObj?: { metadata?: LinknestNodeMeta }
+    } | null
+    return node?.metadata?.kind ?? node?.nodeObj?.metadata?.kind
+  }
+  return {
+    beginEdit: deny,
+    addChild: deny,
+    insertSibling: deny,
+    insertParent: deny,
+    removeNodes: deny,
+    reshapeNode: deny,
+    setNodeTopic: deny,
+    rmSubline: deny,
+    copyNodes: deny,
+    // 书签禁止拖入书签：只有文件夹（与虚拟根节点）允许有子节点。
+    moveNodesIn: (_nodes: unknown[], dest: unknown) => {
+      if (!canNodeContainChildren(destKind(dest))) {
+        onInvalidDrop()
+        return false
+      }
+      return true
+    },
+  }
+}
+
+/** 重命名输入归一化：空输入或未变化 → 拒绝提交（返回 null）。 */
+export function normalizeRenameInput(original: string, input: string): string | null {
+  const title = input.trim()
+  if (!title || title === original) return null
+  return title
+}
+
+export class EditorController {
+  private mind: MindElixir<LinknestNodeMeta> | undefined
+  private host: HTMLElement | undefined
+  private innerContainer: HTMLElement | undefined
+  private callbacks: EditorControllerCallbacks | undefined
+  private initialized = false
+  private initPromise: Promise<void> | undefined
+  private firstLoaded = false
+  private faviconErrorHandler: ((e: Event) => void) | undefined
+  private faviconLoadHandler: ((e: Event) => void) | undefined
+  private dblClickHandler: ((e: MouseEvent) => void) | undefined
+  private keyDownHandler: ((e: KeyboardEvent) => void) | undefined
+  private resolveFavicon: ((url: string) => FaviconTemplateData | undefined) | undefined
+  private faviconStore: { scanAndFill: (scope: ParentNode) => void } | undefined
+  private renameEditor: HTMLInputElement | undefined
+
+  /** 当前缩放值。 */
+  get zoom(): number {
+    return this.mind?.scaleVal ?? 1
+  }
+
+  async mount(
+    host: HTMLElement,
+    theme: CanvasTheme,
+    callbacks: EditorControllerCallbacks,
+  ): Promise<void> {
+    this.host = host
+    this.callbacks = callbacks
+
+    const container = document.createElement('div')
+    container.className = 'ln-map'
+    host.appendChild(container)
+    this.innerContainer = container
+
+    this.mind = new MindElixir<LinknestNodeMeta>({
+      el: container,
+      direction: MindElixir.SIDE,
+      editable: true,
+      allowUndo: true,
+      toolBar: false,
+      contextMenu: false,
+      keypress: false,
+      // 注意：overflowHidden 必须保持 false（默认值）。源码验证：
+      // ME 构造函数中 overflowHidden=true 会跳过 Lt(this) —— 即整个指针
+      // 交互处理器（节点选择/拖拽/展开收起/滚轮缩放）都不会安装。
+      overflowHidden: false,
+      before: buildBeforeGuards(() => callbacks.onInvalidDrop()),
+      theme: theme === 'dark' ? LINKNEST_DARK_THEME : LINKNEST_LIGHT_THEME,
+    })
+
+    this.wireFaviconEvents(container)
+    this.wireInputEvents(container)
+    this.wireBus()
+  }
+
+  /** 加载书签树到画布（首次 init，后续 refresh；并发调用共享首次 init）。 */
+  async loadBookmarks(
+    roots: BookmarkNode[],
+    services?: {
+      resolveFavicon?: (url: string) => FaviconTemplateData | undefined
+      faviconStore?: { scanAndFill: (scope: ParentNode) => void }
+      /** 重载时保留用户展开状态（外部变更刷新后不丢视图）。 */
+      expandedOverride?: Record<string, boolean>
+    },
+  ): Promise<void> {
+    this.closeRename()
+    this.resolveFavicon = services?.resolveFavicon
+    this.faviconStore = services?.faviconStore
+    const mind = this.requireMind()
+    const data = bookmarksToMindElixirData(roots, {
+      resolveFavicon: this.resolveFavicon,
+      expandedOverride: services?.expandedOverride,
+    })
+    if (!this.initialized) {
+      const isFirst = !this.initPromise
+      this.initPromise ??= (async () => {
+        const error = await mind.init(data)
+        if (error) throw new Error(error.message || String(error))
+        this.initialized = true
+        if (import.meta.env.LINKNEST_HOT_RELOAD) {
+          ;(globalThis as Record<string, unknown>).__lnMind = mind
+        }
+      })()
+      await this.initPromise
+      if (!isFirst) mind.refresh(data)
+    } else {
+      mind.refresh(data)
+    }
+    // 重置撤销基线，避免 undo 回退到已卸载的旧数据（Mind Elixir 文档建议）。
+    mind.clearHistory?.()
+    // 首次加载后自动适配画布（根节点可见后整棵树更宽，需缩放到可视区域，
+    // 避免左右分支被侧栏/属性栏遮挡；后续外部刷新保持用户当前视口）。
+    if (!this.firstLoaded) {
+      this.firstLoaded = true
+      mind.scaleFit()
+    }
+    this.callbacks?.onRefresh()
+    // 渲染完成后扫描 favicon，对未命中本地字节缓存的 host 触发后台填充。
+    if (this.faviconStore && this.innerContainer) {
+      this.faviconStore.scanAndFill(this.innerContainer)
+    }
+  }
+
+  applyTheme(theme: CanvasTheme): void {
+    this.mind?.changeTheme(theme === 'dark' ? LINKNEST_DARK_THEME : LINKNEST_LIGHT_THEME, false)
+  }
+
+  zoomIn(): void {
+    const mind = this.requireMind()
+    mind.scale(Math.min(mind.scaleVal + 0.1, mind.scaleMax))
+  }
+
+  zoomOut(): void {
+    const mind = this.requireMind()
+    mind.scale(Math.max(mind.scaleVal - 0.1, mind.scaleMin))
+  }
+
+  resetZoom(): void {
+    this.requireMind().scale(1)
+  }
+
+  fit(): void {
+    this.requireMind().scaleFit()
+  }
+
+  /** 当前展开状态快照（供外部重载后恢复视图）。 */
+  getExpandedState(): Record<string, boolean> {
+    const mind = this.mind
+    const root = mind?.nodeData
+    // 首次加载前 nodeData 尚未初始化（init 未完成），返回空集。
+    if (!mind || !root) return {}
+    const out: Record<string, boolean> = {}
+    const walk = (node: NodeObj<LinknestNodeMeta>) => {
+      out[node.id] = node.expanded !== false
+      for (const child of node.children ?? []) walk(child)
+    }
+    walk(root)
+    return out
+  }
+
+  /**
+   * 打开重命名编辑框（双击节点 / Enter 快捷路径）。
+   *
+   * ME 原生编辑链路对 dangerouslySetInnerHTML 自定义节点不可用
+   * （beginEdit 短路、editTopic 依赖不存在的 .text），因此自建覆盖式
+   * 编辑框：定位在节点上方（画布变换空间内），Enter/失焦提交、
+   * Esc 取消、空输入不提交；提交后先局部更新画布，再经 onNodeRename
+   * 回调同步浏览器，失败回滚。
+   */
+  startRename(id: string): boolean {
+    const mind = this.requireMind()
+    try {
+      const el = mind.findEle(id)
+      const node = el.nodeObj as NodeObj<LinknestNodeMeta>
+      if (!node || node.metadata?.kind === 'virtual-root') return false
+      this.closeRename()
+
+      const nodesEl = mind.nodes as HTMLElement
+      const nodesRect = nodesEl.getBoundingClientRect()
+      const rect = el.getBoundingClientRect()
+      const scale = mind.scaleVal || 1
+
+      const input = document.createElement('input')
+      input.className = 'ln-rename-input'
+      input.value = node.topic
+      input.style.left = `${(rect.left - nodesRect.left) / scale}px`
+      input.style.top = `${(rect.top - nodesRect.top) / scale}px`
+      input.style.width = `${Math.max(rect.width / scale, 120)}px`
+      input.style.fontSize = getComputedStyle(el).fontSize
+      nodesEl.appendChild(input)
+      input.focus()
+      input.select()
+
+      const previousTitle = node.topic
+      let cancelled = false
+      let finished = false
+
+      const finish = (commit: boolean) => {
+        if (finished) return
+        finished = true
+        const title = commit ? normalizeRenameInput(previousTitle, input.value) : null
+        input.remove()
+        this.renameEditor = undefined
+        if (!title) return
+        this.applyRename(el, node, previousTitle, title)
+      }
+
+      input.addEventListener('keydown', (event) => {
+        event.stopPropagation()
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          finish(true)
+        } else if (event.key === 'Escape') {
+          event.preventDefault()
+          cancelled = true
+          finish(false)
+        }
+      })
+      // 失焦提交（Escape 取消时由 cancelled 标记跳过）。
+      input.addEventListener('blur', () => finish(!cancelled))
+
+      this.renameEditor = input
+      return true
+    } catch (error) {
+      console.warn('[linknest] startRename failed:', id, error)
+      return false
+    }
+  }
+
+  /** 关闭未完成的编辑框（丢弃输入，不提交）。 */
+  closeRename(): void {
+    if (this.renameEditor) {
+      this.renameEditor.remove()
+      this.renameEditor = undefined
+    }
+  }
+
+  /** 局部应用重命名：更新数据 + 重建节点 HTML + 重算连线，然后上报同步回调。 */
+  private applyRename(
+    el: HTMLElement & { nodeObj: NodeObj<LinknestNodeMeta> },
+    node: NodeObj<LinknestNodeMeta>,
+    previousTitle: string,
+    title: string,
+  ): void {
+    const mind = this.requireMind()
+    const meta = node.metadata
+    node.topic = title
+    el.innerHTML = renderLinknestNodeHtml({
+      kind: meta?.kind ?? 'bookmark',
+      title,
+      url: meta?.url,
+      icon: meta?.icon,
+      favicon: meta?.url ? this.resolveFavicon?.(meta.url) : undefined,
+      childBookmarkCount: meta?.kind === 'folder' ? countBookmarksInNodeObj(node) : undefined,
+    })
+    mind.linkDiv?.()
+
+    const bookmarkId = meta?.bookmarkId
+    if (!bookmarkId) return
+    this.callbacks?.onNodeRename({
+      id: bookmarkId,
+      title,
+      previousTitle,
+      revert: () => {
+        // 浏览器同步失败：回滚画布（数据 + 节点 HTML + 连线）。
+        node.topic = previousTitle
+        el.innerHTML = renderLinknestNodeHtml({
+          kind: meta?.kind ?? 'bookmark',
+          title: previousTitle,
+          url: meta?.url,
+          icon: meta?.icon,
+          favicon: meta?.url ? this.resolveFavicon?.(meta.url) : undefined,
+          childBookmarkCount: meta?.kind === 'folder' ? countBookmarksInNodeObj(node) : undefined,
+        })
+        mind.linkDiv?.()
+      },
+    })
+  }
+
+  /** 定位节点：展开祖先路径后滚动居中并选中。返回是否成功。 */
+  focusNode(bookmarkId: string): boolean {
+    const mind = this.requireMind()
+    try {
+      const target = mind.getObjById(bookmarkId, mind.nodeData)
+      if (!target) return false
+
+      // 从根到目标依次展开折叠的祖先（折叠节点不在 DOM 中，必须先展开）。
+      const path: NodeObj<LinknestNodeMeta>[] = []
+      let cursor: NodeObj<LinknestNodeMeta> | undefined = target.parent
+      while (cursor) {
+        path.unshift(cursor)
+        cursor = cursor.parent
+      }
+      for (const ancestor of path) {
+        if (ancestor.expanded === false) {
+          const el = mind.findEle(ancestor.id)
+          mind.expandNode(el, true, { silent: true })
+        }
+      }
+
+      // 目标是折叠的文件夹时也展开它（定位即展示其内容）。
+      if (target.children?.length && target.expanded === false) {
+        const targetEl = mind.findEle(target.id)
+        mind.expandNode(targetEl, true, { silent: true })
+      }
+
+      const el = mind.findEle(bookmarkId)
+      mind.selectNode(el, true)
+      mind.scrollIntoView(el, true)
+      return true
+    } catch (error) {
+      console.warn('[linknest] focusNode failed:', bookmarkId, error)
+      return false
+    }
+  }
+
+  destroy(): void {
+    this.closeRename()
+    if (this.faviconErrorHandler && this.innerContainer) {
+      this.innerContainer.removeEventListener('error', this.faviconErrorHandler, true)
+    }
+    if (this.faviconLoadHandler && this.innerContainer) {
+      this.innerContainer.removeEventListener('load', this.faviconLoadHandler, true)
+    }
+    if (this.dblClickHandler && this.innerContainer) {
+      this.innerContainer.removeEventListener('dblclick', this.dblClickHandler)
+    }
+    if (this.keyDownHandler && this.innerContainer) {
+      this.innerContainer.removeEventListener('keydown', this.keyDownHandler)
+    }
+    this.mind?.destroy()
+    this.mind = undefined
+    this.initialized = false
+    this.host?.replaceChildren()
+  }
+
+  // ---------------------------------------------------------------------
+
+  private requireMind(): MindElixir<LinknestNodeMeta> {
+    if (!this.mind) throw new Error('EditorController: canvas not mounted')
+    return this.mind
+  }
+
+  private wireBus(): void {
+    const mind = this.requireMind()
+    const cb = this.callbacks
+    if (!cb) return
+
+    mind.bus.addListener('selectNodes', (nodes) => {
+      const last = nodes[nodes.length - 1]
+      const id = last?.metadata?.bookmarkId
+      if (id) {
+        cb.onSelectionChange({ bookmarkId: id })
+      } else if (last?.metadata?.kind === 'virtual-root') {
+        cb.onSelectionChange({ virtualRoot: true })
+      }
+    })
+
+    mind.bus.addListener('selectNewNode', (node) => {
+      const id = node.metadata?.bookmarkId
+      if (id) cb.onSelectionChange({ bookmarkId: id })
+    })
+
+    mind.bus.addListener('unselectNodes', (nodes) => {
+      const current = cb.getSelectedTarget()
+      const removedCurrent = nodes.some((n) => {
+        const meta = n.metadata
+        if (current && 'virtualRoot' in current) return meta?.kind === 'virtual-root'
+        return current && 'bookmarkId' in current && meta?.bookmarkId === current.bookmarkId
+      })
+      if (removedCurrent) cb.onSelectionChange(undefined)
+    })
+
+    mind.bus.addListener('operation', (operation) => {
+      const bookmarkChange = operation.name.startsWith('moveNodes')
+        ? operationToBookmarkChange(operation)
+        : null
+      cb.onOperation({ operation, bookmarkChange })
+    })
+
+    mind.bus.addListener('scale', (zoom) => cb.onZoom(zoom))
+
+    mind.bus.addListener('refresh', () => cb.onSelectionChange(undefined))
+  }
+
+  /**
+   * favicon 事件委托（捕获阶段，兼容 MV3 CSP——节点 HTML 由 innerHTML 注入，
+   * 内联 onerror/onload 会被 CSP 拦截）：
+   *  - error：按候选链逐级兜底，全部失败 → 默认图标；
+   *  - load：记录 host 的可用远端 URL。
+   */
+  private wireFaviconEvents(container: HTMLElement): void {
+    const faviconError = (target: HTMLImageElement) => {
+      const store = this.faviconStore as
+        | { handleImgError?: (img: HTMLImageElement) => void }
+        | undefined
+      if (store?.handleImgError) {
+        store.handleImgError(target)
+      } else if (!target.dataset.faviconFallbackApplied) {
+        // 无 favicon 服务时的最简兜底（防御路径）。
+        target.dataset.faviconFallbackApplied = '1'
+        target.src = DEFAULT_BOOKMARK_ICON
+      }
+    }
+
+    this.faviconErrorHandler = (event) => {
+      const target = event.target
+      if (target instanceof HTMLImageElement && target.classList.contains('ln-favicon')) {
+        faviconError(target)
+      }
+    }
+    this.faviconLoadHandler = (event) => {
+      const target = event.target
+      if (target instanceof HTMLImageElement && target.classList.contains('ln-favicon')) {
+        const store = this.faviconStore as
+          | { handleImgLoad?: (img: HTMLImageElement) => void }
+          | undefined
+        store?.handleImgLoad?.(target)
+      }
+    }
+    container.addEventListener('error', this.faviconErrorHandler, true)
+    container.addEventListener('load', this.faviconLoadHandler, true)
+  }
+
+  /**
+   * 鼠标/键盘操作行为：
+   *  - 双击节点（文件夹/书签）→ 快速重命名；虚拟根节点不可重命名；
+   *  - Enter → 重命名当前选中节点（快速键盘路径）；
+   *  - 单击节点 → 选中；单击圆点（.me-epd）→ 收起/展开（ME 原生）；
+   *  - 左键拖动 → 移动节点；右键拖动 → 平移画布（ME 原生）。
+   */
+  private wireInputEvents(container: HTMLElement): void {
+    this.dblClickHandler = (event) => {
+      const target = event.target as HTMLElement | null
+      if (target?.closest?.('.ln-rename-input')) return
+      const tpc = target?.closest?.('.me-tpc')
+      if (!tpc) return
+      const node = (tpc as { nodeObj?: NodeObj<LinknestNodeMeta> }).nodeObj
+      if (!node || node.id === VIRTUAL_ROOT_ID) return
+      if (node.metadata?.kind === 'virtual-root') return
+      this.startRename(node.id)
+    }
+    container.addEventListener('dblclick', this.dblClickHandler)
+
+    this.keyDownHandler = (event) => {
+      if (event.key !== 'Enter') return
+      const target = event.target as HTMLElement | null
+      if (!target || target.tagName === 'INPUT' || target.closest?.('.ln-rename-input')) return
+      if (this.renameEditor) return
+      const selected = this.callbacks?.getSelectedTarget()
+      if (selected && 'bookmarkId' in selected && selected.bookmarkId) {
+        this.startRename(selected.bookmarkId)
+      }
+    }
+    container.addEventListener('keydown', this.keyDownHandler)
+  }
+}

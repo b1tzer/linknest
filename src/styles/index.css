@@ -1,0 +1,252 @@
+@import 'tailwindcss';
+
+/* 深色模式：由页面根节点 .dark class 驱动（与 Tailwind dark: 变体一致）。 */
+@custom-variant dark (&:where(.dark, .dark *));
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  font-family:
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    Roboto,
+    'PingFang SC',
+    'Microsoft YaHei',
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ------------------------------------------------------------------ */
+/* Mind Elixir 画布定制                                                */
+/* ------------------------------------------------------------------ */
+
+.ln-map {
+  width: 100%;
+  height: 100%;
+}
+
+/* 虚拟根节点以 "/" 呈现：承载全部书签根目录的可见画布节点。 */
+.ln-map .me-root {
+  margin: 0;
+}
+
+.ln-node-root {
+  padding: 10px 18px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 60%, #a855f7 100%);
+  color: #fff;
+  box-shadow:
+    0 1px 2px rgb(79 70 229 / 0.25),
+    0 6px 16px -6px rgb(124 58 237 / 0.45);
+}
+
+.ln-node-root .ln-node-icon-root {
+  color: rgb(255 255 255 / 0.92);
+}
+
+.ln-node-root .ln-node-title {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.ln-node-root .ln-node-badge {
+  background: rgb(255 255 255 / 0.22);
+  color: #fff;
+}
+
+/* ------------------------------------------------------------------ */
+/* 自定义节点模板样式（与节点模板 HTML 一一对应）                      */
+/* ------------------------------------------------------------------ */
+
+.ln-map .me-tpc {
+  transition:
+    box-shadow 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.ln-map .me-tpc:hover {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--selected) 25%, transparent);
+}
+
+/* ------------------------------------------------------------------ */
+/* 收起/展开圆点（.me-epd）：始终可见 + 外扩命中区，单击快速收起/展开。   */
+/* ME 默认展开态圆点 hover 才显示，且仅 18px，命中率差。                  */
+/* ------------------------------------------------------------------ */
+
+.ln-map .me-parent .me-epd {
+  width: 22px;
+  height: 22px;
+  opacity: 0.9;
+  cursor: pointer;
+  transition:
+    opacity 0.15s ease,
+    transform 0.15s ease;
+}
+
+/* 展开态：半透明常显；悬停完全显示。 */
+.ln-map .me-parent .me-epd.minus {
+  opacity: 0.45;
+}
+
+.ln-map .me-parent .me-epd.minus:hover,
+.ln-map .me-parent .me-epd:hover {
+  opacity: 1;
+  transform: scale(1.2);
+}
+
+/* 命中区小幅外扩到 ~26px（视觉 22px 不变）。
+   注意：ME 节点垂直间距约 10px，外扩过大（如 ±6px）会与上下相邻节点
+   的命中区重叠，导致点击节点边缘误触收起/展开。 */
+.ln-map .me-parent .me-epd::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+}
+
+/* 22px 尺寸下的位置补偿（ME 按 18px 计算偏移）。 */
+.ln-map .me-main > .me-wrapper > .me-parent > .me-epd {
+  top: calc(50% - 11px);
+}
+
+.ln-map .me-epd {
+  top: calc(100% - 11px);
+}
+
+/* ------------------------------------------------------------------ */
+/* 重命名编辑框（覆盖在节点上方，画布变换空间内跟随缩放）                */
+/* ------------------------------------------------------------------ */
+
+.ln-rename-input {
+  position: absolute;
+  z-index: 40;
+  box-sizing: border-box;
+  min-width: 120px;
+  padding: 5px 10px;
+  border: 2px solid var(--main-color, #6366f1);
+  border-radius: 8px;
+  background: #fff;
+  color: #334155;
+  font-weight: 500;
+  line-height: 1.35;
+  outline: none;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.18);
+}
+
+.dark .ln-rename-input {
+  background: #0f172a;
+  color: #e2e8f0;
+  border-color: var(--main-color, #818cf8);
+}
+
+.ln-node {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 280px;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.ln-node-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ln-node-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.ln-node-icon-folder {
+  color: var(--main-color, #6366f1);
+}
+
+.ln-node-icon-bookmark {
+  color: #64748b;
+}
+
+.ln-node-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ln-node-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 240px;
+  font-weight: 500;
+}
+
+.ln-node-url {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 240px;
+  font-size: 0.72em;
+  opacity: 0.65;
+}
+
+.ln-node-badge {
+  flex-shrink: 0;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--main-color, #6366f1) 14%, transparent);
+  color: var(--main-color, #6366f1);
+  font-size: 0.7em;
+  font-weight: 600;
+  text-align: center;
+}
+
+.ln-favicon {
+  width: 15px;
+  height: 15px;
+  border-radius: 3px;
+  display: block;
+  object-fit: contain;
+}
+
+/* 普通（非主分支）文件夹节点：轻量底色，区分于书签节点。 */
+.ln-map .me-tpc:has(.ln-node-folder) {
+  background-color: color-mix(in srgb, var(--color, #334155) 6%, transparent);
+}
+
+/* 展开/收起指示器更明显的悬停反馈。 */
+.ln-map .me-epd {
+  border-radius: 4px;
+}
+
+.ln-map .me-epd:hover {
+  background-color: color-mix(in srgb, var(--selected) 15%, transparent);
+}
+
+/* 选中态外框圆角与节点一致。 */
+.ln-map .map-container .selected {
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+/* 平滑滚动的侧栏。 */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgb(148 163 184 / 0.5);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgb(148 163 184 / 0.8);
+}
