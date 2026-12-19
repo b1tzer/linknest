@@ -50,12 +50,17 @@ export default defineConfig({
     rollupOptions: {
       input: {
         editor: `${dirname}index.html`,
-        'search-popup': `${dirname}search-popup.html`,
+        'search-overlay': `${dirname}src/content/search-overlay.ts`,
         background: `${dirname}src/background/index.ts`,
       },
       output: {
-        entryFileNames: (chunk) =>
-          chunk.name === 'background' ? 'background.js' : 'assets/[name]-[hash].js',
+        entryFileNames: (chunk) => {
+          if (chunk.name === 'background') return 'background.js'
+          // content script 由 chrome.scripting.executeScript 按文件名注入，
+          // 需要固定文件名（IIFE 自包含，无共享 chunk）。
+          if (chunk.name === 'search-overlay') return 'search-overlay.js'
+          return 'assets/[name]-[hash].js'
+        },
         chunkFileNames: 'assets/[name]-[hash].js',
         assetFileNames: 'assets/[name]-[hash][extname]',
       },

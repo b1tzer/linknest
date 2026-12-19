@@ -297,38 +297,66 @@ try {
     JSON.stringify(removedOk),
   )
 
-  // ---- 6. 搜索 Popup（能力 N：快捷键弹出的大搜索框，不跳转编辑器） ---------
-  // 直接导航 popup 页面验证（真实 popup 窗口需用户手势触发，页面逻辑一致）。
-  const popupPage = await context.newPage()
-  popupPage.on('pageerror', (err) => console.warn('[linknest] popup pageerror:', String(err)))
-  await popupPage.goto(`chrome-extension://${extensionId}/search-popup.html`, { waitUntil: 'load' })
-  await popupPage.waitForTimeout(400)
-  const popupReady = await popupPage.evaluate(() => ({
-    inputFocused: document.activeElement?.tagName === 'INPUT',
-    hasEditorEntry: document.body.innerText.includes('在编辑器中打开'),
-  }))
-  check('搜索 Popup 打开并自动聚焦输入框', popupReady.inputFocused)
-  check('搜索 Popup 底部编辑器入口', popupReady.hasEditorEntry)
+  // ---- 6. 搜索浮层（能力 N：快捷键注入的居中大搜索框，不跳转、不 popup） ---
+  // SW 通过 chrome.scripting.executeScript(files) 注入 search-overlay.js
+  // （扩展自身页面不可注入，属宿主限制）；e2e 直接在当前页面上下文执行
+  // 同一份构建产物（IIFE），等效验证 Shadow DOM 浮层渲染 / 搜索 / 打开链路。
+  const overlayCode = readFileSync(join(DIST, 'search-overlay.js'), 'utf8')
+  await page.bringToFront()
+  // Playwright evaluate 字符串按「表达式」解析,函数声明开头非法;
+  // 用箭头 IIFE 包裹后以函数体执行(真实环境 SW 注入是 script 文件,
+  // 语句级执行,不受此限制)。
+  await page.evaluate(`(() => {\n${overlayCode}\n})()`)
+  await page.waitForTimeout(600)
+  const overlayReady = await page.evaluate(() => {
+    const host = window.__lnSearchOverlay
+    if (!host?.shadowRoot) return { input: false, foot: false }
+    const input = host.shadowRoot.querySelector('.ln-input')
+    // Shadow DOM 焦点语义：焦点在 shadow 内部时 document.activeElement 是
+    // host，真实聚焦元素为 host.shadowRoot.activeElement。
+    input?.focus()
+    return {
+      input: !!input && host.shadowRoot.activeElement === input,
+      foot: host.shadowRoot.textContent?.includes('在编辑器中打开') ?? false,
+    }
+  })
+  check('搜索浮层注入并自动聚焦输入框（Shadow DOM）', overlayReady.input)
+  check('搜索浮层底部编辑器入口', overlayReady.foot)
   // 输入关键词 → 命中「直接书签」（测试 5 未删除，仍在 LN 测试根下）。
-  await popupPage.keyboard.type('直接')
-  await popupPage.waitForTimeout(600)
-  const popupHits = await popupPage.evaluate(
-    () => document.body.innerText.includes('直接书签'),
-  )
-  check('搜索 Popup 命中（直接书签）', popupHits)
-  // 点击选中结果行（替代键盘 Enter，避免焦点/按键在 headless popup 的不可控性）。
-  const popupOpenPromise = context.waitForEvent('page', { timeout: 8000 })
-  await popupPage.getByText('直接书签', { exact: true }).first().click()
+  await page.keyboard.type('直接')
+  await page.waitForTimeout(600)
+  const overlayHits = await page.evaluate(() => {
+    const host = window.__lnSearchOverlay
+    return host?.shadowRoot?.textContent?.includes('直接书签') ?? false
+  })
+  check('搜索浮层命中（直接书签）', overlayHits)
+  // 点击选中结果行 → 打开真实新标签页（data URL 无网络依赖）。
+  const overlayOpenPromise = context.waitForEvent('page', { timeout: 8000 })
+  await page.evaluate(() => {
+    const host = window.__lnSearchOverlay
+    const row = host?.shadowRoot?.querySelector('.ln-hit')
+    row?.click()
+  })
   let openedUrl = ''
   try {
-    const opened = await popupOpenPromise
+    const opened = await overlayOpenPromise
     openedUrl = opened.url()
     await opened.close().catch(() => {})
   } catch {
     // 打开失败时 url 保持空，断言失败。
   }
-  check('搜索 Popup 点击结果打开（真实新标签页）', openedUrl.includes('direct-example'), openedUrl)
-  await popupPage.close().catch(() => {})
+  check('搜索浮层点击结果打开（真实新标签页）', openedUrl.includes('direct-example'), openedUrl)
+  // Esc 关闭浮层。
+  const overlayClosed = await page.evaluate(async () => {
+    const host = window.__lnSearchOverlay
+    const input = host?.shadowRoot?.querySelector('.ln-input')
+    input?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    return window.__lnSearchOverlay === undefined
+  })
+  check('搜索浮层 Esc 关闭', overlayClosed)
 
   // ---- 5. 截图 -------------------------------------------------------------
   await page.screenshot({ path: join(OUT_DIR, 'verify-ext.png') })

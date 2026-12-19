@@ -29,7 +29,9 @@ function Group({ label, children }: { label: string; children: ReactNode }) {
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-3">
-      <span className="text-xs text-slate-600 dark:text-slate-300">{label}</span>
+      <span className="min-w-0 flex-1 truncate text-xs text-slate-600 dark:text-slate-300">
+        {label}
+      </span>
       {children}
     </div>
   )
@@ -71,13 +73,13 @@ function Toggle({ checked, onChange }: { checked: boolean; onChange: (value: boo
       role="switch"
       aria-checked={checked}
       onClick={() => onChange(!checked)}
-      className={`relative h-4.5 w-8 rounded-full transition-colors ${
+      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
         checked ? 'bg-indigo-500' : 'bg-slate-300 dark:bg-slate-600'
       }`}
     >
       <span
-        className={`absolute top-0.5 h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
-          checked ? 'translate-x-4' : 'translate-x-0.5'
+        className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${
+          checked ? 'translate-x-4' : 'translate-x-0'
         }`}
       />
     </button>

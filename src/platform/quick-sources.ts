@@ -66,28 +66,36 @@ function getChrome(): ChromeLike {
   return ((globalThis as unknown as { chrome?: ChromeLike }).chrome ?? {}) as ChromeLike
 }
 
-/** 查询全部可书签化标签页（按窗口分组由调用方处理）。 */
+/** 查询全部可书签化标签页（按 URL 去重：同 URL 多标签页只保留一个候选）。 */
 export function queryBookmarkableTabs(): Promise<TabCandidate[]> {
   const tabs = getChrome().tabs
   if (!tabs?.query) return Promise.resolve(mockTabs())
   return tabs
     .query({})
-    .then((list) =>
-      list
-        .filter(
-          (tab) =>
-            typeof tab.url === 'string' &&
-            typeof tab.title === 'string' &&
-            isBookmarkableUrl(tab.url) &&
-            !tab.incognito,
-        )
-        .map((tab) => ({
+    .then((list) => {
+      const seen = new Set<string>()
+      const out: TabCandidate[] = []
+      for (const tab of list) {
+        if (
+          typeof tab.url !== 'string' ||
+          typeof tab.title !== 'string' ||
+          !isBookmarkableUrl(tab.url) ||
+          tab.incognito
+        ) {
+          continue
+        }
+        const key = tab.url.trim()
+        if (seen.has(key)) continue // 同 URL 多标签页去重（保留首个：活跃标签页优先）。
+        seen.add(key)
+        out.push({
           windowId: typeof tab.windowId === 'number' ? tab.windowId : 0,
-          title: tab.title as string,
-          url: tab.url as string,
+          title: tab.title,
+          url: tab.url,
           favIconUrl: typeof tab.favIconUrl === 'string' ? tab.favIconUrl : undefined,
-        })),
-    )
+        })
+      }
+      return out
+    })
     .catch(() => [])
 }
 

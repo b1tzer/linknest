@@ -67,7 +67,7 @@ import {
   resolveSidebarDrop,
   type SidebarDropPosition,
 } from '../../features/sidebar/sidebar-dnd'
-import { resolveDisplayMode, type DisplayMode } from '../../adapters/node-templates'
+import { resolveDisplayMode } from '../../adapters/node-templates'
 import {
   parseSearchQuery,
   searchBookmarks,
@@ -145,8 +145,6 @@ export function EditorPage() {
   /** 快捷来源权限（能力 Q：打开创建对话框时探测）。 */
   const [tabsGranted, setTabsGranted] = useState(false)
   const [historyGranted, setHistoryGranted] = useState(false)
-  /** 全局显示模式（settings.defaultNodeVariant：compact / detail）。 */
-  const [displayMode, setDisplayMode] = useState<DisplayMode>('detail')
   /** 搜索框 ref（页内快捷键 / 浏览器级快捷键唤起聚焦）。 */
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   /** 设置面板开关（能力 P）。 */
@@ -198,7 +196,6 @@ export function EditorPage() {
       initLocale.current = doc.locale
       if (store.theme !== resolved) store.setTheme(resolved)
       if (store.locale !== doc.locale) store.setLocale(doc.locale)
-      setDisplayMode(resolveDisplayMode(doc.defaultNodeVariant))
       setSettingsDoc(doc)
     }
     void settings.init().then(applySettings)
@@ -779,13 +776,6 @@ export function EditorPage() {
     [reload, refreshSelection, commandStack],
   )
 
-  /** 全局显示模式切换：settings 持久化 + 画布全部节点重建。 */
-  const handleSetDisplayMode = useCallback((mode: DisplayMode) => {
-    setDisplayMode(mode)
-    getSettingsStore().update({ defaultNodeVariant: mode })
-    controllerRef.current?.setDefaultVariant(mode)
-  }, [])
-
   // ---- 控制器挂载 -------------------------------------------------------
   useEffect(() => {
     const host = canvasRef.current?.element
@@ -922,13 +912,22 @@ export function EditorPage() {
     useEditorStore.getState().setEnvironment(detectEnvironment())
   }, [])
 
-  // ---- 搜索 Popup 跳转定位（能力 N：popup 命中文件夹 → index.html#focus=<id>）--
+  // ---- 搜索浮层跳转通道（能力 N） -----------------------------------------
+  //  - #focus=<id>：浮层命中文件夹 → 编辑器页定位该节点；
+  //  - #search：受限页（chrome:// 等）注入失败 → 编辑器页聚焦搜索框。
   useEffect(() => {
     const hash = window.location.hash
+    history.replaceState(null, '', window.location.pathname + window.location.search)
+
+    if (hash === '#search') {
+      useEditorStore.getState().setSearchMode(true)
+      const focusTimer = window.setTimeout(() => searchInputRef.current?.focus(), 0)
+      return () => window.clearTimeout(focusTimer)
+    }
+
     const match = /^#focus=(.+)$/.exec(hash)
     if (!match) return
     const id = decodeURIComponent(match[1])
-    history.replaceState(null, '', window.location.pathname + window.location.search)
     // 画布就绪后定位（首次加载异步完成，重试几轮直到找到节点）。
     let attempts = 0
     const timer = setInterval(() => {
@@ -964,9 +963,8 @@ export function EditorPage() {
   const lastOperation = useEditorStore((s) => s.lastOperation)
   const notice = useEditorStore((s) => s.notice)
 
-  // ---- 能力 N：搜索状态与结果计算 ----------------------------------------
+  // ---- 能力 N：搜索状态与结果计算（候选项展示在搜索框下方，不切侧栏） -----
   const searchQuery = useEditorStore((s) => s.searchQuery)
-  const searchMode = useEditorStore((s) => s.searchMode)
   const searchRoots = useEditorStore((s) => s.roots)
   /** 元数据变更响应式 tick（标签编辑 / 跨页同步后重算结果）。 */
   const [metadataTick, setMetadataTick] = useState(0)
@@ -975,30 +973,31 @@ export function EditorPage() {
   }, [])
 
   const searchOutcome = useMemo(() => {
-    if (!searchMode) return null
     const metadataById: Record<string, { bookmarkId: string; tags?: string[] }> = {}
     for (const [id, meta] of getMetadataStore().entries()) metadataById[id] = meta
     const parsed = parseSearchQuery(searchQuery)
     if (parsed.keywords.length === 0 && parsed.tags.length === 0) {
-      return { hits: [] as SearchHit[], truncated: false, keywords: [] as string[] }
+      return { hits: [] as SearchHit[], truncated: false }
     }
     const outcome = searchBookmarks(searchRoots, parsed, metadataById)
-    return {
-      hits: outcome.hits,
-      truncated: outcome.truncated,
-      keywords: parsed.keywords.map((k) => k.toLowerCase()),
-    }
+    return { hits: outcome.hits, truncated: outcome.truncated }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchRoots, searchQuery, searchMode, metadataTick])
+  }, [searchRoots, searchQuery, metadataTick])
 
   const handleSearchChange = useCallback((value: string) => {
     useEditorStore.getState().setSearchQuery(value)
     useEditorStore.getState().setSearchMode(true)
   }, [])
 
-  /** 结果点击 → 定位画布（展开祖先路径；保持搜索状态便于连续查看）。 */
-  const handleFocusResult = useCallback((id: string) => {
-    controllerRef.current?.focusNode(id)
+  /** 打开选中候选项：书签 → 新标签页；文件夹 → 定位画布（展开祖先路径）。 */
+  const handleOpenHit = useCallback((hit: SearchHit) => {
+    if (hit.kind === 'bookmark' && hit.url) {
+      void openBookmarkInTab(hit.url).catch(() => {
+        useEditorStore.getState().setNotice('menu.openFailed')
+      })
+      return
+    }
+    controllerRef.current?.focusNode(hit.id)
   }, [])
 
   // ---- 能力 K：选中节点标签（属性面板编辑，元数据存储读写） ----------------
@@ -1028,8 +1027,12 @@ export function EditorPage() {
           patch.defaultExpandDepth,
         )
       }
-      // 深度 / 网站图标开关 → 画布重建（其余设置即改即生效无需重建）。
-      if (patch.defaultExpandDepth !== undefined || patch.showFavicon !== undefined) {
+      // 深度 / 显示模式 / 网站图标开关 → 画布重建（其余设置即改即生效无需重建）。
+      if (
+        patch.defaultExpandDepth !== undefined ||
+        patch.defaultNodeVariant !== undefined ||
+        patch.showFavicon !== undefined
+      ) {
         void reload()
       }
     },
@@ -1054,17 +1057,31 @@ export function EditorPage() {
     return commandStack.subscribe(sync)
   }, [commandStack])
 
+  /** 撤销/重做后的局部同步：重读整树 + diffRefresh 最小补丁（不整树重建，
+   *  避免画布跳动；视口/选中/展开保留）。 */
+  const syncAfterHistoryChange = useCallback(async () => {
+    try {
+      const roots = await loadBookmarkTree()
+      const store = useEditorStore.getState()
+      store.setRoots(roots)
+      const result = controllerRef.current?.resyncFromTree(roots)
+      if (result === 'resynced') reconcileStorage(roots)
+    } catch (error) {
+      console.warn('[linknest] resync after undo/redo failed:', error)
+    }
+  }, [reconcileStorage])
+
   const handleUndo = useCallback(async () => {
     const ok = await commandStack.undo()
     useEditorStore.getState().setNotice(ok ? 'undo.undone' : 'undo.failed')
-    if (ok) await reload()
-  }, [reload, commandStack])
+    if (ok) await syncAfterHistoryChange()
+  }, [commandStack, syncAfterHistoryChange])
 
   const handleRedo = useCallback(async () => {
     const ok = await commandStack.redo()
     useEditorStore.getState().setNotice(ok ? 'undo.redone' : 'redo.failed')
-    if (ok) await reload()
-  }, [reload, commandStack])
+    if (ok) await syncAfterHistoryChange()
+  }, [commandStack, syncAfterHistoryChange])
 
   /** 撤销键位（能力 O）：Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z 与 Ctrl+Y。 */
   useEffect(() => {
@@ -1582,6 +1599,9 @@ export function EditorPage() {
         searchQuery={searchQuery}
         onSearchChange={handleSearchChange}
         searchInputRef={searchInputRef}
+        searchHits={searchOutcome?.hits ?? []}
+        searchTruncated={searchOutcome?.truncated ?? false}
+        onOpenHit={handleOpenHit}
         allTags={getMetadataStore().allTags()}
         onOpenSettings={() => setSettingsOpen(true)}
         canUndo={canUndo}
@@ -1598,10 +1618,6 @@ export function EditorPage() {
           onRowContextMenu={handleRowContextMenu}
           onBlankContextMenu={(x, y) => setContextMenu({ x, y, context: { kind: 'blank' } })}
           onDrop={handleSidebarDrop}
-          searchHits={searchOutcome?.hits ?? null}
-          searchTruncated={searchOutcome?.truncated ?? false}
-          searchKeywords={searchOutcome?.keywords ?? []}
-          onFocusResult={handleFocusResult}
         />
 
         <main className="relative min-w-0 flex-1">
@@ -1640,8 +1656,6 @@ export function EditorPage() {
         <Inspector
           onUpdateTitle={handleUpdateTitle}
           onUpdateUrl={handleUpdateUrl}
-          displayMode={displayMode}
-          onSetDisplayMode={handleSetDisplayMode}
           tags={selectedTags}
           allTags={getMetadataStore().allTags().map((item) => item.tag)}
           onUpdateTags={handleUpdateTags}

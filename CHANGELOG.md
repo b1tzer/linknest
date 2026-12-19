@@ -7,6 +7,38 @@
 
 ## [未发布]
 
+### 修复（用户反馈批次：搜索交互重构）
+
+- **搜索形态改为居中大搜索框**（原 popup 方案废弃）：快捷键
+  `Ctrl/Cmd+Shift+K` 经 `_execute_action` 触发 `action.onClicked` → SW
+  `chrome.scripting.executeScript` 向当前页面注入 `search-overlay.js`
+  （Shadow DOM 隔离、7.5KB IIFE、不跳转、不改动宿主页面；manifest 新增
+  `activeTab`/`scripting` 权限，`_execute_action` 用户手势自动授予
+  activeTab）；受限页（chrome:// 等）注入失败 → 降级打开编辑器页
+  `index.html#search` 聚焦搜索框；浮层：打开即聚焦、首条默认选中、↑/↓
+  移动、Enter/单击新标签页打开、文件夹命中 → `#focus=<id>` 定位编辑器、
+  Esc/遮罩关闭、`#` 标签联想、底部「在编辑器中打开」；防重入（已存在仅
+  聚焦）；修复 manifest 曾出现两个 `commands` 键（后键覆盖前键导致快捷键
+  无响应）
+- **编辑器内搜索候选项下拉化**：结果不再切换侧栏（移除 SearchResults 与
+  侧栏搜索模式），候选项直接展示在工具栏搜索框下方（hover/选中 indigo
+  高亮、面包屑、标签 chips、底部结果计数）；首条默认选中 + ↑/↓ 移动 +
+  Enter 打开（书签新标签页 / 文件夹定位画布）
+- **中文输入法守卫**：搜索框（编辑器与浮层）Enter/导航键在 IME 组合期间
+  （`isComposing` / keyCode 229）只确认拼音，不触发打开/跳转
+- **撤销/重做不再整树重建**：undo/redo 后重读整树 + `resyncFromTree`
+  （diffRefresh 最小补丁），保留视口/选中/展开——重命名等撤销不再页面跳动
+- **显示模式唯一入口**：移除属性面板（Inspector）的「精简/详细」切换，
+  统一由设置面板设置；修复设置面板切显示模式未触发画布重建
+- **设置面板开关修复**：Toggle 尺寸/滑块定位重排（h-5 w-9 + left-0.5
+  translate-x-4），Row 标签 flex-1 truncate 防挤压错位
+- **新建书签「打开的标签页」候选按 URL 去重**（同 URL 多标签页仅保留一个）
+- **搜索框样式统一**：编辑器工具栏搜索框与浮层共用同一套视觉规范
+  （圆角/描边/indigo 焦点环/结果行样式）
+- 测试：e2e 浮层 5 项断言（注入渲染/聚焦/命中/点击打开/Esc 关闭，扩展页
+  不可注入 content script 的宿主限制改用同产物 IIFE 执行验证）；显示模式
+  e2e 改为设置面板路径；verify 与 verify:ext 全绿
+
 ### 新增（阶段五：搜索、撤销重做、设置与快捷来源）
 
 - **能力 N 搜索与过滤**：工具栏搜索框激活（150ms 防抖实时结果，受控输入）；

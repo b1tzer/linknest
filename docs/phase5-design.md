@@ -30,25 +30,26 @@
 
 | 入口 | 行为 |
 |---|---|
-| **浏览器级快捷键 `Ctrl/Cmd+Shift+K`** | **任意页面就地弹出搜索 popup(大搜索框,不跳转编辑器)**(见 §1.3) |
-| 工具栏搜索框(编辑器页内) | 输入即搜,150ms 防抖,实时结果 |
+| **浏览器级快捷键 `Ctrl/Cmd+Shift+K`** | **任意页面居中弹出大搜索框(Shadow DOM 浮层,不跳转编辑器)**(见 §1.3) |
+| 工具栏搜索框(编辑器页内) | 输入即搜,150ms 防抖,候选项展示在搜索框下方 |
 | `Ctrl/Cmd+F` / `/`(编辑器页内) | 聚焦搜索框(焦点不在输入控件时) |
-| `Esc` | 清空搜索并退出结果模式 |
+| `Esc` | 清词 → 收起下拉 / 关闭浮层 |
 
 - **搜索范围**:标题、URL(含 host 与完整串)、**标签**(阶段四数据)、描述;
 - **标签快速检索**(行业共识:`#` 前缀联想,Notion/Raindrop 同款):
   输入 `#` → 弹出全部标签联想列表(按使用频次排序,方向键选择、Enter
   确认)→ 选中即按标签过滤,支持多标签叠加(`#工作 #前端`);
-- **匹配展示**:结果列表每条显示**高亮命中片段**(`<mark>` 包裹)、类型图标、
-  面包屑路径(根 > 文件夹 > …),命中标签显示为 chip;
-- **结果模式**:侧栏临时切换为结果列表(树形收拢为扁平 + 面包屑),
-  清空搜索恢复大纲树;点击结果 → 定位画布(复用 `focusNode` 展开祖先);
-- **过滤**:类型筛选(全部 / 书签 / 文件夹)与标签筛选(点击结果中的标签
-  chip 追加过滤条件,可叠加);
-- **结果上限**:200 条,超出显示「结果过多,请细化关键词」(大数据量保护,
-  与阶段六压测呼应);
+- **匹配展示**:结果列表每条显示类型图标、标题、URL/面包屑路径
+  (根 > 文件夹 > …),命中标签显示为 chip;
+- **候选项下拉**(编辑器内):候选直接展示在工具栏搜索框下方(不切侧栏),
+  **首条默认选中**(indigo 高亮),↑/↓ 移动、Enter 打开(书签 → 新标签页;
+  文件夹 → 定位画布复用 `focusNode` 展开祖先);点击外部/Esc 收起;
+- **键盘守卫**:中文输入法组合期间(isComposing / keyCode 229)Enter 与
+  导航键只确认拼音,不触发打开(编辑器与浮层统一);
+- **结果上限**:编辑器内 200 条、浮层 50 条,超出显示「结果过多,请细化
+  关键词」(大数据量保护,与阶段六压测呼应);
 - **空态**:无关键词 → 提示「输入关键词搜索标题、链接或标签」;
-  无结果 → 「无匹配结果」+ 建议动作(新建书签按钮)。
+  无结果 → 「无匹配结果」。
 
 ### 1.2 异常场景
 
@@ -60,16 +61,16 @@
 6. 超长查询(>100 字符)→ 截断(不报错);
 7. `#` 联想列表为空(尚无标签)→ 不弹联想,`#` 按普通字符搜索。
 
-### 1.3 浏览器级快捷键唤起(commands → 搜索 popup)
+### 1.3 浏览器级快捷键唤起(commands → 居中搜索浮层)
 
-**目标**:用户在任何标签页按下快捷键 → **就地弹出搜索 popup**(大搜索框,
-工具栏下方),**不跳转编辑器页、不注入页面**。对齐 Raindrop 全局搜索唤起的
-行业惯例;`chrome://` 等特殊页面同样可用,零新权限。
+**目标**:用户在任何标签页按下快捷键 → **就地注入居中的大搜索框**
+(Shadow DOM 浮层),**不跳转编辑器页、不弹 popup、不改动宿主页面**。
+对齐 Raycast/Spotlight 全局搜索唤起的行业惯例。
 
 **① manifest 声明**(`public/manifest.json`):
 
 ```json
-"action": { "default_popup": "search-popup.html" },
+"permissions": ["bookmarks", "storage", "activeTab", "scripting"],
 "commands": {
   "_execute_action": {
     "suggested_key": { "default": "Ctrl+Shift+K", "mac": "Command+Shift+K" },
@@ -78,9 +79,12 @@
 }
 ```
 
-- **方案取舍**:采用 `_execute_action`(触发 action = 弹出 popup)而非
-  自定义命令 + SW 跳转编辑器页——Chrome 25+ 老 API,无版本顾虑,
-  SW 零逻辑;点击工具栏图标同样弹出搜索框(入口一致);
+- **方案取舍**(用户反馈驱动演进):初版 popup 方案(`default_popup`)
+  已废弃——用户要求「居中大搜索框,不是浏览器弹窗」;现方案为
+  `_execute_action` 触发 `action.onClicked`(快捷键与点击图标同入口),
+  **`_execute_action` 属用户手势,自动授予 activeTab** → SW 经
+  `chrome.scripting.executeScript(files: ['search-overlay.js'])` 向当前
+  激活标签页注入浮层,无需 `<all_urls>` host 权限;
 - 键位约束:MV3 commands 仅支持 `Ctrl/Alt`(+`Shift`)+ 字母/数字组合
   (mac 为 `Command`);建议键与浏览器内置键冲突时扩展键**不生效**,
   因此选型必须先排除浏览器保留组合;
@@ -102,35 +106,50 @@
   与其他扩展冲突时 Chrome 自动解绑并提示用户自行配置(浏览器侧处理);
   扩展命令仅在浏览器聚焦时生效,与桌面应用键位互不干扰。
 
-**② 搜索 popup 页面**(新入口 `search-popup.html` + `src/pages/search-popup/`):
+**② 居中搜索浮层**(`src/content/search-overlay.ts` → 构建产物
+`search-overlay.js`,自包含 IIFE 7.5KB,无共享 chunk):
 
-- **形态**:440px 宽面板,大搜索框置顶(打开即聚焦,直接输入),结果列表
-  (图标 + 标题 + URL/面包屑 + 标签 chips),底部「结果计数 · Enter 打开」
-  +「在编辑器中打开」按钮;
-- **数据**:每次打开直读 `chrome.bookmarks.getTree` + `linknest:meta:v1`
-  标签(popup 生命周期短,数据恒最新,不维护状态);
-- **行为**:实时搜索(标题/URL/标签,AND 语义)+ `#` 标签联想(与编辑器内
-  搜索一致);↑/↓ 选择、Enter/单击 = 新标签页打开书签;命中文件夹 →
-  打开编辑器页并定位该节点(`index.html#focus=<id>` hash 通道,无消息
-  时序问题);Esc 关闭(popup 失焦自动关闭);
-- **编辑器内搜索保留**:工具栏搜索框 + 页内 `/`、`Ctrl/Cmd+F` 不变
-  (编辑器内整理场景);两处搜索共用 `features/search` 纯函数与标签联想。
+- **形态**:Shadow DOM 完全隔离宿主页面样式(遮罩 + 560px 面板居中于
+  18vh,大输入框 52px 置顶自动聚焦),结果列表(图标 + 标题 + URL/面包屑
+  + 标签 chips)+ 底部「结果计数 · Enter 打开」「在编辑器中打开」;
+  视觉与编辑器内搜索统一(indigo 主色/圆角/焦点环);
+- **数据**:注入时直读 `chrome.bookmarks.getTree` + `linknest:meta:v1`
+  标签(每次打开最新,不维护状态);
+- **行为**:实时搜索(标题/URL/标签,AND)+ `#` 标签联想;首条默认选中、
+  ↑/↓ 移动、Enter/单击 = 新标签页打开书签;命中文件夹 →
+  `index.html#focus=<id>` 定位编辑器节点;Esc/遮罩点击关闭;
+  **IME 守卫**:组合期间(isComposing / keyCode 229)Enter 只确认拼音;
+- **防重入**:浮层已存在时重复注入仅聚焦输入框;
+- **防宿主干扰**:输入框事件 stopPropagation + 宿主 keydown 捕获拦截。
 
-**③ 编辑器页 `#focus` hash 通道**(popup 文件夹命中跳转):
+**③ SW 注入与降级**(`background/index.ts`):
 
-- `index.html#focus=<id>` → 挂载后轮询 `focusNode(id)` 定位(首次加载
-  异步完成,重试至多 10 轮 × 400ms),成功后清 hash;目标不存在静默。
+```text
+action.onClicked（快捷键 / 点击图标）
+  ├─ chrome.scripting.executeScript(files: ['search-overlay.js']) 注入当前页
+  └─ 受限页（chrome://、Web Store 等）注入失败
+      → tabs.create('index.html#search')：编辑器页聚焦搜索框
+```
 
-**④ 异常场景(快捷键链路)**:
+**④ 编辑器页 hash 通道**:
 
-1. popup 打开瞬间书签被外部删除 → 数据每次打开重读,自然一致;
-2. 无结果 / 结果过多(>200)→ 空态文案 / 截断提示;
-3. 命中书签 URL 失效(书签本身 URL 已死)→ 新标签页打开由浏览器呈现
-   错误页,不阻塞 popup;
+- `#search` → 聚焦工具栏搜索框进入搜索(受限页降级);
+- `#focus=<id>` → 挂载后轮询 `focusNode(id)` 定位(重试至多 10 轮 ×
+  400ms),目标不存在静默。
+
+**⑤ 异常场景(快捷键链路)**:
+
+1. 受限页注入失败 → 编辑器页降级(见 ③);
+2. 无结果 / 结果过多(>50 浮层截断)→ 空态文案 / 计数提示;
+3. 命中书签 URL 失效 → 新标签页由浏览器呈现错误页,不阻塞浮层;
 4. 建议键被其他扩展占用 → Chrome 自动解绑,`chrome://extensions/
-   shortcuts` 改绑(浏览器侧提示);
+   shortcuts` 改绑(浏览器侧提示);e2e 校验 `commands.getAll()` 防回归
+   (曾出现 manifest 两个 commands 键后键覆盖前键导致快捷键无响应);
 5. 用户改绑快捷键 → `_execute_action` 与具体键位解耦,零代码适配;
-6. 元数据文档缺失/损坏 → popup 搜索降级为标题/URL 维度,不影响使用。
+6. 元数据文档缺失/损坏 → 搜索降级为标题/URL 维度,不影响使用;
+7. 页面自身 CSP/样式 → Shadow DOM + 内联样式完全隔离,不受影响;
+8. 浮层打开期间书签被外部删除 → 打开时快照数据,行为不受影响(下次
+   打开最新)。
 
 ---
 
@@ -331,20 +350,23 @@ searchHistory(text: string, maxResults: number): Promise<HistoryCandidate[]>
   校验失败保留栈、toast 文案状态机、设置项读写与恢复默认;
   `isBookmarkableUrl` 过滤(内部页/扩展页/白名单协议)、标签页候选按窗口
   分组、历史候选相对时间格式化、候选 → 表单填充、权限拒绝降级状态机;
-- **e2e**(`verify` 扩展断言):搜索关键词 → 结果面板 + 高亮 → 点击定位;
-  `#标签` 过滤 → 仅该标签书签命中;**搜索 popup**——导航 popup 页自动
-  聚焦、输入命中、点击结果打开真实新标签页(`verify:ext` 扩展断言);
+- **e2e**(`verify` 扩展断言):搜索关键词 → 下拉候选项 → 点击定位;
+  `#标签` 过滤 → 仅该标签书签命中;**搜索浮层**——同产物 IIFE 执行验证
+  Shadow DOM 注入渲染 / 聚焦 / 命中 / 点击结果打开真实新标签页 / Esc
+  关闭(`verify:ext` 扩展断言,5 项);**快捷键命令注册**——`commands
+  .getAll()` 验证 `_execute_action` 键位生效(防 manifest 重复键回归);
   `Ctrl+Z` 撤销删除 → `getTree` 验证重建(新 id);
   `Ctrl+Y` 重做;撤销校验失败路径(外部先删);设置面板改主题 → 画布与跨页
   同步;新建对话框「打开的标签页」→ 选择候选 → 提交 → `getTree` 验证
   标题/URL 一致(真实 `chrome.tabs` 预置标签页);`permissions.request`
   弹窗授予 → 数据源可用(CDP 处理权限弹窗);
 - **手动清单**(真实 Chrome):`chrome://extensions/shortcuts` 改绑后
-  快捷键生效;任意页面按快捷键 → 就地弹出搜索 popup(不跳转);chrome://
-  页面触发验证;点击工具栏图标同弹搜索框;真实 Chrome 撤销删除后
-  favicon/展开状态表现;搜索大书签库响应(与阶段六压测衔接);
-  drawer 键盘可达性(Esc/焦点圈);权限弹窗的拒绝路径 → 数据源降级且可
-  在扩展管理页恢复。
+  快捷键生效;任意页面按快捷键 → 居中弹出大搜索框(不跳转);chrome://
+  受限页 → 降级打开编辑器搜索框;点击工具栏图标同唤起;中文输入法拼音
+  组合期间回车不误触(编辑器与浮层);真实 Chrome 撤销删除后
+  favicon/展开状态表现;撤销重命名无页面跳动;搜索大书签库响应(与阶段六
+  压测衔接);drawer 键盘可达性(Esc/焦点圈);权限弹窗的拒绝路径 → 数据源
+  降级且可在扩展管理页恢复。
 
 ## 6. 与阶段六的边界
 
@@ -353,10 +375,10 @@ searchHistory(text: string, maxResults: number): Promise<HistoryCandidate[]>
   commands 默认键位行为与 `optional_permissions` 弹窗文案实测)、多标签页
   LWW 单一写者(评估未决,转阶段六收口);
 - **已提前交付并确认**:视图状态持久化(阶段二 D);
-- **快捷键权限说明**:`_execute_action` + `default_popup` 方案**不新增任何
-  权限**(popup 直读 `chrome.bookmarks` / `chrome.storage`,已有权限覆盖;
-  打开新标签页用 `tabs.create` 无需 "tabs" 权限);搜索 popup 无需
-  SW、无需注入页面,`chrome://` 等特殊页面同样可用;
+- **快捷键权限说明**:浮层方案新增 `activeTab` + `scripting` 权限
+  (注入当前页所需;`_execute_action` 用户手势自动授予 activeTab,无
+  `<all_urls>` 全站权限);受限页(chrome:// 等)无法注入 → 降级打开编辑器
+  页搜索框;
 - **能力 Q 权限说明**:`tabs` / `history` 以 `optional_permissions` 声明,
   运行时按需申请、拒绝降级,安装时不索取(信任成本最低);Chrome Web Store
   审核侧对该模式友好,Edge 行为差异归阶段六兼容矩阵实测。

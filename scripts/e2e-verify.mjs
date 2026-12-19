@@ -536,14 +536,16 @@ try {
     sorted.titles.join('|'),
   )
 
-  // ---- 9.11 显示模式切换（detail → compact → settings 持久化） ------------
-  // 侧栏定位「GitHub 验证」→ 面板「显示模式」切「精简」→ 画布节点无 URL 行。
+  // ---- 9.11 显示模式切换（唯一入口 = 设置面板；detail → compact 持久化） ----
+  // 侧栏定位「GitHub 验证」→ 设置面板「显示模式」切「精简」→ 画布节点无 URL 行。
   await page.locator('aside').getByText('GitHub 验证', { exact: true }).click()
   await page.waitForTimeout(800)
   const compactBefore = await page.evaluate(
     () => document.querySelector('[data-nodeid="mebm-github"]')?.querySelector('.ln-node-compact') != null,
   )
   check('默认详细模式（节点带 URL 行、无 compact 标记）', !compactBefore)
+  await page.getByRole('button', { name: '设置' }).click()
+  await page.waitForTimeout(400)
   await page.getByRole('button', { name: '精简' }).click()
   await page.waitForTimeout(600)
   const compactMode = await page.evaluate(() => {
@@ -566,6 +568,8 @@ try {
     () => document.querySelector('[data-nodeid="mebm-github"]')?.querySelector('.ln-node-url') != null,
   )
   check('切回「详细」→ URL 行恢复', backDetail)
+  await page.keyboard.press('Escape') // 关闭设置面板。
+  await page.waitForTimeout(300)
 
   // ---- 9.12 阶段四：能力 M 侧栏多选批量删除 -------------------------------
   // Esc 清空既有选择 → 普通单击「哔哩哔哩」（单选）→ Ctrl 单击「知乎」（追加）。
@@ -645,8 +649,13 @@ try {
   // 多选删除后选中已清空：先点侧栏行让面板出现，再切显示模式。
   await page.locator('aside').getByText('GitHub 验证', { exact: true }).click()
   await page.waitForTimeout(800)
+  // 显示模式唯一入口 = 设置面板。
+  await page.getByRole('button', { name: '设置' }).click()
+  await page.waitForTimeout(400)
   await page.getByRole('button', { name: '精简' }).click()
   await page.waitForTimeout(600)
+  await page.keyboard.press('Escape') // 关闭设置面板。
+  await page.waitForTimeout(300)
   await page.evaluate(() => {
     const tpc = document.querySelector('[data-nodeid="mebar-dev"]')
     const epd = tpc.parentElement.querySelector('.me-epd')

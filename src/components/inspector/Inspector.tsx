@@ -3,7 +3,6 @@ import { useI18n } from '../../hooks/use-i18n'
 import { useEditorStore } from '../../stores/editor-store'
 import type { MessageKey } from '../../i18n/messages'
 import { validateBookmarkUrl } from '../../features/bookmarks/bookmark-service'
-import type { DisplayMode } from '../../adapters/node-templates'
 import { normalizeTags, MAX_TAG_LENGTH, MAX_TAGS_PER_NODE } from '../../types/bookmarks'
 
 /**
@@ -19,10 +18,6 @@ export interface InspectorProps {
   onUpdateTitle: (id: string, title: string) => Promise<boolean>
   /** URL 提交；失败返回 false。 */
   onUpdateUrl: (id: string, url: string) => Promise<boolean>
-  /** 当前全局显示模式（settings.defaultNodeVariant）。 */
-  displayMode: DisplayMode
-  /** 切换全局显示模式（settings 持久化 + 画布重建，EditorPage 编排）。 */
-  onSetDisplayMode: (mode: DisplayMode) => void
   /** 选中节点标签（能力 K / N：metadata 标签，EditorPage 读取）。 */
   tags: string[]
   /** 全部已有标签（自动补全候选）。 */
@@ -235,41 +230,9 @@ function TagsField({
   )
 }
 
-/** 全局显示模式：精简（不显示 URL）/ 详细（显示 URL）。 */
-function DisplayModeField({
-  mode,
-  onChange,
-}: {
-  mode: DisplayMode
-  onChange: (mode: DisplayMode) => void
-}) {
-  const t = useI18n()
-  const button = (value: DisplayMode, label: string) => (
-    <button
-      type="button"
-      onClick={() => onChange(value)}
-      className={`rounded-md border px-2 py-1 text-[11px] ${
-        mode === value
-          ? 'border-indigo-400 bg-indigo-50 text-indigo-700 dark:border-indigo-500 dark:bg-indigo-500/20 dark:text-indigo-200'
-          : 'border-slate-200 text-slate-500 hover:border-slate-300 dark:border-slate-700 dark:text-slate-400'
-      }`}
-    >
-      {label}
-    </button>
-  )
-  return (
-    <div className="flex flex-wrap gap-1">
-      {button('detail', t('inspector.mode.detail'))}
-      {button('compact', t('inspector.mode.compact'))}
-    </div>
-  )
-}
-
 export function Inspector({
   onUpdateTitle,
   onUpdateUrl,
-  displayMode,
-  onSetDisplayMode,
   tags,
   allTags,
   onUpdateTags,
@@ -382,11 +345,6 @@ export function Inspector({
             <code className="text-[10px] text-slate-400 dark:text-slate-500">{selected.id}</code>
           </Field>
         )}
-
-        {/* 全局显示模式（所有节点生效，settings 持久化）。 */}
-        <Field label={t('inspector.field.mode')}>
-          <DisplayModeField mode={displayMode} onChange={onSetDisplayMode} />
-        </Field>
 
         {isRoot && (
           <div className="mt-2 rounded-md border border-dashed border-violet-200 bg-violet-50/60 px-2.5 py-2 text-[11px] leading-relaxed text-violet-500 dark:border-violet-800 dark:bg-violet-900/20 dark:text-violet-300">

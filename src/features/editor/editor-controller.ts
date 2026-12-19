@@ -653,6 +653,14 @@ export class EditorController {
   // ---------------------------------------------------------------------
 
   /**
+   * 树变化后的局部同步（能力 O：撤销/重做后使用——重读整树但经 diffRefresh
+   * 最小补丁更新画布，保留视口/选中/展开，避免整树重建导致的页面跳动）。
+   */
+  resyncFromTree(roots: BookmarkNode[]): CanvasDeltaResult {
+    return this.applyTreeDiff(roots)
+  }
+
+  /**
    * 重建 ME 数据（保留展开状态）+ diffRefresh 最小补丁。
    * diffRefresh 返回 false 表示 ME diff 无法增量（已内部全量 refresh，
    * 画布正确）→ 'resynced'；成功 → 'applied'。

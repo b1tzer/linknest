@@ -15,6 +15,10 @@
  */
 
 const FETCH_FAVICON_MESSAGE = 'linknest:fetch-favicon'
+/** 搜索浮层（content script）数据通道：书签树 + 标签元数据（content script 无 chrome.bookmarks）。 */
+const SEARCH_DATA_MESSAGE = 'linknest:search-data'
+/** 搜索浮层打开动作通道：content script 无 chrome.tabs。 */
+const OPEN_TAB_MESSAGE = 'linknest:open-tab'
 
 const FAVICON_S2_URL = 'https://www.google.com/s2/favicons?sz=64&domain_url='
 const MAX_ICON_BYTES = 256 * 1024
@@ -38,18 +42,57 @@ chrome.bookmarks.onImportEnded.addListener(() => {
   importInProgress = false
 })
 
-// 浏览器级快捷键 Ctrl/Cmd+Shift+K → manifest commands 的 `_execute_action`
-// 直接弹出搜索 popup（default_popup），无需 SW 逻辑；此处无 onCommand 监听。
+// 浏览器级快捷键 Ctrl/Cmd+Shift+K（manifest commands 的 `_execute_action`）
+// 与点击工具栏图标 → 均触发 action.onClicked：
+//  1. 向当前激活标签页注入居中搜索浮层（search-overlay.js，Shadow DOM）；
+//  2. 受限页（chrome:// 等）注入失败 → 降级打开编辑器页 #search 搜索模式。
+chrome.action.onClicked.addListener(async (tab) => {
+  if (tab.id === undefined) return
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      files: ['search-overlay.js'],
+    })
+  } catch (error) {
+    console.warn('[linknest] inject search overlay failed, fallback to editor:', error)
+    await chrome.tabs.create({ url: chrome.runtime.getURL('index.html#search') })
+  }
+})
 
-// favicon 拉取：SW fetch 不受 CORS 限制（host_permissions 限定 favicon 服务域）。
-// s2 服务实测会 301 → *.gstatic.com/faviconV2，两级权限均已声明。
+// 消息路由：favicon 拉取 / 搜索浮层数据（书签树 + 标签元数据）/ 浮层打开新标签页。
+// 背景：content script 无权访问 chrome.bookmarks / chrome.tabs，
+// 数据与打开动作统一由 SW 转发（搜索浮层在普通网页注入）。
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   const msg = message as { type?: string; url?: string } | null
-  if (!msg || msg.type !== FETCH_FAVICON_MESSAGE || typeof msg.url !== 'string') return false
-  void fetchFavicon(msg.url)
-    .then((dataUrl) => sendResponse(dataUrl ? { ok: true, dataUrl } : { ok: false }))
-    .catch(() => sendResponse({ ok: false }))
-  return true // 异步响应
+  if (!msg || typeof msg.type !== 'string') return false
+
+  if (msg.type === FETCH_FAVICON_MESSAGE && typeof msg.url === 'string') {
+    void fetchFavicon(msg.url)
+      .then((dataUrl) => sendResponse(dataUrl ? { ok: true, dataUrl } : { ok: false }))
+      .catch(() => sendResponse({ ok: false }))
+    return true // 异步响应
+  }
+
+  if (msg.type === SEARCH_DATA_MESSAGE) {
+    void chrome.bookmarks
+      .getTree()
+      .then(async (tree) => {
+        const raw = await chrome.storage.local.get('linknest:meta:v1')
+        sendResponse({ ok: true, roots: tree, meta: raw['linknest:meta:v1'] ?? null })
+      })
+      .catch((error) => sendResponse({ ok: false, error: String(error) }))
+    return true
+  }
+
+  if (msg.type === OPEN_TAB_MESSAGE && typeof msg.url === 'string') {
+    void chrome.tabs
+      .create({ url: msg.url })
+      .then(() => sendResponse({ ok: true }))
+      .catch((error) => sendResponse({ ok: false, error: String(error) }))
+    return true
+  }
+
+  return false
 })
 
 async function fetchFavicon(pageUrl: string): Promise<string | null> {

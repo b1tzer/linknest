@@ -178,11 +178,8 @@ const zhCN = {
   'settings.reset': '恢复默认设置',
 
   // 搜索（能力 N）
-  'search.empty': '输入关键词搜索标题、链接或标签',
   'search.noResults': '无匹配结果',
   'search.tooMany': '结果过多，请细化关键词',
-  'search.resultCount': '{count} 项结果',
-  'search.mode': '搜索模式 · Esc 退出',
   'search.tagHint': '标签',
 
   // 属性面板标签编辑（能力 K / N）
@@ -370,11 +367,8 @@ const en: Record<MessageKey, string> = {
   'settings.confirmDelete': 'Confirm before deleting bookmarks',
   'settings.reset': 'Reset to defaults',
 
-  'search.empty': 'Type keywords to search titles, links or tags',
   'search.noResults': 'No matching results',
   'search.tooMany': 'Too many results — refine your query',
-  'search.resultCount': '{count} result(s)',
-  'search.mode': 'Search mode · Esc to exit',
   'search.tagHint': 'tags',
 
   'inspector.field.tags': 'Tags',
